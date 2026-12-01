@@ -409,14 +409,55 @@ class MainActivity : Activity() {
         }
         ipCard.addView(pcIpLabel)
 
+        val qrRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(8)
+            }
+            layoutParams = lp
+        }
+
+        val scanQrBtn = Button(this).apply {
+            text = "📷 Scan QR Code"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.BLACK)
+            background = createRounded(Color.parseColor("#39FF14"), radiusDp = 6f)
+            val lp = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                rightMargin = dp(4)
+            }
+            layoutParams = lp
+            setOnClickListener {
+                launchQrScanner()
+            }
+        }
+        qrRow.addView(scanQrBtn)
+
+        val showQrBtn = Button(this).apply {
+            text = "📱 Show My QR"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = createRounded(Color.parseColor("#2563EB"), radiusDp = 6f)
+            val lp = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                leftMargin = dp(4)
+            }
+            layoutParams = lp
+            setOnClickListener {
+                showMyQrDialog()
+            }
+        }
+        qrRow.addView(showQrBtn)
+        ipCard.addView(qrRow)
+
         val pairBtn = Button(this).apply {
-            text = "🔗 Pair with PC IP Address"
+            text = "🔗 Pair Manually (PC or iPhone IP)"
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             background = createRounded(Color.parseColor("#00BFFF"), radiusDp = 6f)
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply {
-                topMargin = dp(6)
                 bottomMargin = dp(8)
             }
             layoutParams = lp
@@ -1227,6 +1268,107 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun launchQrScanner() {
+        try {
+            val integrator = com.google.zxing.integration.android.IntentIntegrator(this)
+            integrator.setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+            integrator.setPrompt("Point camera at RATT QR Code (PC or iPhone)")
+            integrator.setCameraId(0)
+            integrator.setBeepEnabled(true)
+            integrator.setOrientationLocked(false)
+            integrator.initiateScan()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not open QR scanner: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showMyQrDialog() {
+        val myIp = getDeviceIpAddress()
+        ipLabel?.text = myIp
+        val token = SlotRepository.getOrCreateSyncToken(this)
+        val payload = QRCodeHelper.buildPairingPayload(myIp, token, 49210)
+        val bmp = QRCodeHelper.generateQrBitmap(payload, 560)
+        if (bmp == null) {
+            Toast.makeText(this, "Could not generate QR code", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+            setBackgroundColor(Color.parseColor("#161B22"))
+        }
+        val imgView = android.widget.ImageView(this).apply {
+            setImageBitmap(bmp)
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(dp(240), dp(240))
+        }
+        wrapper.addView(imgView)
+
+        val info = TextView(this).apply {
+            text = "Android IP: $myIp  •  Port: 49210\nScan this QR code from RATT iOS or RATT PC."
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#39FF14"))
+            setPadding(0, dp(12), 0, 0)
+        }
+        wrapper.addView(info)
+
+        AlertDialog.Builder(this)
+            .setTitle("📱 My RATT QR Code")
+            .setView(wrapper)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val result = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (result != null) {
+            val raw = result.contents?.trim()
+            if (!raw.isNullOrEmpty()) {
+                handleScannedQrCode(raw)
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun handleScannedQrCode(raw: String) {
+        try {
+            var targetIp = ""
+            var deviceLabel = "Device"
+            var token = ""
+            if (raw.startsWith("{")) {
+                val json = JSONObject(raw)
+                targetIp = json.optString("ip", json.optString("host", "")).trim()
+                deviceLabel = json.optString("device", "Device")
+                token = json.optString("token", json.optString("sync_token", "")).trim()
+            } else if (raw.contains(".") && raw.length <= 20) {
+                targetIp = raw
+            }
+            if (targetIp.isEmpty()) {
+                Toast.makeText(this, "Invalid RATT QR Code.", Toast.LENGTH_LONG).show()
+                return
+            }
+            if (token.length >= 16) {
+                SlotRepository.setSyncToken(this, token)
+            }
+            val prefs = getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
+            if (deviceLabel.equals("iOS", ignoreCase = true)) {
+                prefs.edit().putString("last_ios_ip", targetIp).apply()
+            } else {
+                prefs.edit().putString("paired_pc_ip", targetIp).putString("last_ios_ip", targetIp).apply()
+            }
+            pcIpLabel?.text = "Connected $deviceLabel IP: $targetIp"
+            Toast.makeText(this, "QR Scanned! Connecting to $deviceLabel ($targetIp)...", Toast.LENGTH_SHORT).show()
+            performCrossSyncToTarget(targetIp, deviceLabel)
+        } catch (e: Exception) {
+            Toast.makeText(this, "QR error: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     fun handleCrossPlatformSync(targetPlatform: String) {

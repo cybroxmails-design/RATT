@@ -26,6 +26,7 @@ content = """// !$*UTF8*$!
 		A10000000000000000000008 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* Assets.xcassets */; };
 		A10000000000000000000009 /* SecurityHardening.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* SecurityHardening.swift */; };
 		A10000000000000000000010 /* RattShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B30000000000000000000020 /* RattShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A10000000000000000000011 /* QRCodePairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* QRCodePairing.swift */; };
 		A10000000000000000000013 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* PrivacyInfo.xcprivacy */; };
 		A20000000000000000000001 /* RattKeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000001 /* RattKeyboardViewController.swift */; };
 		A20000000000000000000002 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000002 /* KeyboardViewController.swift */; };
@@ -89,6 +90,7 @@ content = """// !$*UTF8*$!
 		B10000000000000000000011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000000000000000000012 /* RattApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RattApp.entitlements; sourceTree = "<group>"; };
 		B10000000000000000000013 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		B10000000000000000000014 /* QRCodePairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRCodePairing.swift; sourceTree = "<group>"; };
 		B10000000000000000000020 /* RattKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RattKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000000000000000000001 /* RattKeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RattKeyboardViewController.swift; sourceTree = "<group>"; };
 		B20000000000000000000002 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
@@ -143,6 +145,7 @@ content = """// !$*UTF8*$!
 			children = (
 				B10000000000000000000001 /* RattApp.swift */,
 				B10000000000000000000002 /* ContentView.swift */,
+				B10000000000000000000014 /* QRCodePairing.swift */,
 				B10000000000000000000008 /* Assets.xcassets */,
 				B10000000000000000000011 /* Info.plist */,
 				B10000000000000000000012 /* RattApp.entitlements */,
@@ -328,6 +331,7 @@ content = """// !$*UTF8*$!
 			files = (
 				A10000000000000000000001 /* RattApp.swift in Sources */,
 				A10000000000000000000002 /* ContentView.swift in Sources */,
+				A10000000000000000000011 /* QRCodePairing.swift in Sources */,
 				A10000000000000000000003 /* AppGroupDataManager.swift in Sources */,
 				A10000000000000000000004 /* Models.swift in Sources */,
 				A10000000000000000000005 /* KeychainSlotStore.swift in Sources */,

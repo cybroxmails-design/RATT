@@ -106,10 +106,8 @@ public class AppGroupDataManager {
             ]
             if !activeText.isEmpty {
                 item["public.utf8-plain-text"] = activeText
-            } else {
-                item["public.utf8-plain-text"] = ""
             }
-            UIPasteboard.general.items = [item]
+            UIPasteboard.general.setItems([item], options: [:])
         }
 
         if Thread.isMainThread {
@@ -123,24 +121,21 @@ public class AppGroupDataManager {
     @discardableResult
     public func importSlotsFromPasteboardCarrier() -> [Int: String] {
         var imported: [Int: String] = [:]
-        guard let items = UIPasteboard.general.items.first,
-              let raw = items[Self.allSlotsPasteboardType] else {
-            return imported
+        var carrierData: Data? = UIPasteboard.general.data(forPasteboardType: Self.allSlotsPasteboardType)
+        if carrierData == nil,
+           let items = UIPasteboard.general.items.first,
+           let raw = items[Self.allSlotsPasteboardType] {
+            if let d = raw as? Data {
+                carrierData = d
+            } else if let s = raw as? String {
+                carrierData = s.data(using: .utf8)
+            }
         }
-        let data: Data?
-        if let d = raw as? Data {
-            data = d
-        } else if let s = raw as? String {
-            data = s.data(using: .utf8)
-        } else {
-            data = nil
-        }
-        guard let validData = data,
+        guard let validData = carrierData,
               let json = try? JSONSerialization.jsonObject(with: validData) as? [String: Any],
               let slots = json["slots"] as? [String: String] else {
             return imported
         }
-        // Clear any slot that is empty in the carrier, and store any slot that has data
         for sId in 1...10 {
             let val = slots["\(sId)"] ?? ""
             if !val.isEmpty {

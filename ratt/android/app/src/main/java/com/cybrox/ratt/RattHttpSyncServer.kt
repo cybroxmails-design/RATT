@@ -75,10 +75,14 @@ object RattHttpSyncServer {
     private fun isTrustedPrivateLanIp(ip: String?): Boolean {
         if (ip.isNullOrEmpty()) return false
         if (ip == "127.0.0.1" || ip == "::1") return true
-        if (ip.startsWith("192.168.") || ip.startsWith("10.")) return true
+        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("169.254.")) return true
         if (ip.startsWith("172.")) {
             val secondOctet = ip.split(".").getOrNull(1)?.toIntOrNull() ?: return false
             return secondOctet in 16..31
+        }
+        if (ip.startsWith("100.")) {
+            val secondOctet = ip.split(".").getOrNull(1)?.toIntOrNull() ?: return false
+            return secondOctet in 64..127
         }
         return false
     }

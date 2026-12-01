@@ -415,6 +415,19 @@ class RattApp:
             command=self._copy_and_show_pc_ip,
         )
         ip_badge.pack(side=tk.LEFT, padx=(6, 2))
+        tk.Button(
+            toolbar,
+            text="QR Pair",
+            font=(FONT_FAMILY, 9, "bold"),
+            fg="#FFFFFF",
+            bg="#2563EB",
+            activebackground="#1D4ED8",
+            relief=tk.FLAT,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=self._show_android_pair_dialog,
+        ).pack(side=tk.LEFT, padx=2)
 
         from ratt.config import UserTier
         tier_labels = {
@@ -859,14 +872,32 @@ class RattApp:
             ).pack(fill="x", pady=(0, 8))
 
         info_text = (
-            f"THIS PC IP ADDRESS:  {pc_ip or '127.0.0.1'}   |   PC PIN (Android):  {pc_pin}\n\n"
-            f"• Option A (From iPhone / iOS): On iPhone RATT -> tap 'Pair with PC',\n"
-            f"  enter PC IP: {pc_ip or '<your-pc-ip>'} and tap 'Save & Pair Now'.\n"
-            f"• Option B (From Android): On Android RATT -> tap 'Pair with PC',\n"
-            f"  enter PC IP: {pc_ip or '<your-pc-ip>'} and PC PIN: {pc_pin}.\n"
-            f"• Option C (From PC): Enter your iPhone or Android IP below and click 'Pair Now':"
+            f"THIS PC IP ADDRESS:  {pc_ip or '127.0.0.1'}   |   PC PIN:  {pc_pin}\n"
+            f"Scan the QR code below using RATT iOS or RATT Android to connect instantly:"
         )
-        tk.Label(frame, text=info_text, font=("Segoe UI", 9, "bold"), justify="left", anchor="w", wraplength=500).pack(fill="x", pady=(0, 10))
+        tk.Label(frame, text=info_text, font=("Segoe UI", 9, "bold"), justify="left", anchor="w", wraplength=500).pack(fill="x", pady=(0, 8))
+
+        # Live scannable QR code for RATT iOS and RATT Android
+        try:
+            import json as _json
+            from PIL import ImageTk
+            from ratt.ui.qr_code import render_qr_pil_image
+            qr_payload = _json.dumps({
+                "app": "RATT",
+                "v": 2,
+                "device": "PC",
+                "ip": pc_ip or "127.0.0.1",
+                "port": 49211,
+                "android_port": 49210,
+                "token": android_bridge.get_pc_sync_token(),
+            }, separators=(",", ":"))
+            qr_pil = render_qr_pil_image(qr_payload, box_size=5, border=3)
+            qr_photo = ImageTk.PhotoImage(qr_pil)
+            qr_lbl = tk.Label(frame, image=qr_photo, bg="white", bd=2, relief="solid")
+            qr_lbl.image = qr_photo
+            qr_lbl.pack(pady=(0, 10))
+        except Exception:
+            pass
 
         row1 = tk.Frame(frame)
         row1.pack(fill="x", pady=4)
@@ -920,8 +951,8 @@ class RattApp:
             widget.bind("<Return>", on_pair_now)
             widget.bind("<KP_Enter>", on_pair_now)
 
-        dlg.minsize(520, 380)
-        dlg.geometry("560x420")
+        dlg.minsize(520, 560)
+        dlg.geometry("560x620")
         pin_entry.focus_set()
 
     def _prompt_pair_android(self):

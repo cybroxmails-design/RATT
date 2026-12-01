@@ -1,10 +1,9 @@
-// ContentView.swift — RATT v2 for iOS (iPhone X through iPhone 17 Pro Max)
-// Simple, zero-setup user experience:
-// - When the user clicks "📋 Paste from Slot", the slots that contain data are displayed
-//   right on top of the keyboard in a transparent black background for the user to choose from.
-// - Red 'X' button immediately clears any slot.
-// - Touch anywhere to minimize the keyboard.
-// - Direct Two-Way Wi-Fi Sync with RATT Android and RATT PC.
+// ContentView.swift — RATT v2 for iOS
+// Features:
+// 1. Settings Menu (⚙️) and Help Menu (?) in header (iOS 15+ compatibility listed in Help only)
+// 2. Transparent black slot chooser directly on top of the keyboard on "Paste from Slot"
+// 3. QR Code Pairing (Show My QR Code + Scan QR Code) across PC, Android, and iOS
+// 4. Direct Two-Way Wi-Fi Sync with RATT Android and RATT PC + Red 'X' Slot Clearing
 
 import SwiftUI
 import UIKit
@@ -53,10 +52,14 @@ public struct ContentView: View {
     @State private var slotPreviews: [Int: String] = [:]
     @State private var activePasteSlot: Int = 0
     @State private var directInputText: String = ""
-    @State private var statusMessage: String = "RATT v2 Ready • Click 'Paste from Slot' to choose a slot"
+    @State private var statusMessage: String = "RATT v2 Ready • Click 'Paste from Slot' or Scan QR to Pair"
     @State private var statusIsSuccess: Bool = true
     @State private var showUpgradeAlert: Bool = false
     @State private var upgradeReason: String = ""
+    @State private var showSettingsSheet: Bool = false
+    @State private var showHelpSheet: Bool = false
+    @State private var showMyQRSheet: Bool = false
+    @State private var showQRScannerSheet: Bool = false
     @State private var showPairDialog: Bool = false
     @State private var pairIpDraft: String = ""
     @State private var androidIpDraft: String = ""
@@ -72,12 +75,10 @@ public struct ContentView: View {
 
     public init() {}
 
-    /// Dismiss the iOS on-screen keyboard from anywhere in the app.
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    /// Returns only the slots (1..10) that currently contain data, in slot order.
     private var filledSlotsList: [(Int, String)] {
         var list: [(Int, String)] = []
         for s in 1...10 {
@@ -100,19 +101,19 @@ public struct ContentView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        // ================= 1. HEADER ROW =================
-                        HStack(alignment: .center) {
-                            HStack(spacing: 10) {
+                        // ================= 1. HEADER ROW WITH SETTINGS & HELP =================
+                        HStack(alignment: .center, spacing: 8) {
+                            HStack(spacing: 8) {
                                 Image(systemName: "r.square.fill")
                                     .resizable()
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 32, height: 32)
                                     .foregroundColor(Color(hex: "#00BFFF"))
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 1) {
                                     Text("RATT v2")
                                         .font(.title3)
                                         .fontWeight(.heavy)
                                         .foregroundColor(Color(hex: "#00BFFF"))
-                                    Text("iPhone X – iPhone 17 Pro Max • Cybrox")
+                                    Text("Two-Way Clipboard Sync • Cybrox")
                                         .font(.caption2)
                                         .foregroundColor(Color(hex: "#8B949E"))
                                 }
@@ -120,15 +121,44 @@ public struct ContentView: View {
 
                             Spacer()
 
+                            // Settings Button
+                            Button(action: {
+                                dismissKeyboard()
+                                showSettingsSheet = true
+                            }) {
+                                Image(systemName: "gearshape.fill")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 32, height: 30)
+                                    .background(Color(hex: "#21262D"))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#30363D"), lineWidth: 1))
+                                    .cornerRadius(6)
+                            }
+
+                            // Help Button
+                            Button(action: {
+                                dismissKeyboard()
+                                showHelpSheet = true
+                            }) {
+                                Image(systemName: "questionmark.circle.fill")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(Color(hex: "#00BFFF"))
+                                    .frame(width: 32, height: 30)
+                                    .background(Color(hex: "#21262D"))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#30363D"), lineWidth: 1))
+                                    .cornerRadius(6)
+                            }
+
+                            // Tier Badge
                             Button(action: {
                                 dismissKeyboard()
                                 upgradeReason = "Manage your RATT Commercial Subscription"
                                 showUpgradeAlert = true
                             }) {
                                 Text(userTier.rawValue.uppercased())
-                                    .font(.system(size: 11, weight: .bold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 30)
                                     .background(userTier.isPaidEntitlement ? Color(hex: "#10B981").opacity(0.2) : Color(hex: "#21262D"))
                                     .foregroundColor(userTier.isPaidEntitlement ? Color(hex: "#39FF14") : Color(hex: "#8B949E"))
                                     .overlay(
@@ -154,7 +184,7 @@ public struct ContentView: View {
                                 Text(statusMessage)
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundColor(.white)
-                                    .lineLimit(2)
+                                    .lineLimit(3)
                                 Spacer()
                             }
                             if activePasteSlot > 0, let activeTxt = slotPreviews[activePasteSlot], !activeTxt.isEmpty {
@@ -176,7 +206,54 @@ public struct ContentView: View {
                             dismissKeyboard()
                         }
 
-                        // ================= 2. TYPE, SAVE TO SLOT, OR PASTE FROM SLOT =================
+                        // ================= 2. QR CODE PAIRING BAR (PC / ANDROID / iOS) =================
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("INSTANT QR CODE CONNECTION (PC • ANDROID • iOS)")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(Color(hex: "#39FF14"))
+
+                            HStack(spacing: 8) {
+                                Button(action: {
+                                    dismissKeyboard()
+                                    showQRScannerSheet = true
+                                }) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "qrcode.viewfinder")
+                                        Text("Scan QR Code")
+                                    }
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundColor(.black)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .background(Color(hex: "#39FF14"))
+                                    .cornerRadius(6)
+                                }
+
+                                Button(action: {
+                                    dismissKeyboard()
+                                    iphoneIpAddress = dataManager.getDeviceIpAddress()
+                                    showMyQRSheet = true
+                                }) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "qrcode")
+                                        Text("Show My QR")
+                                    }
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .background(Color(hex: "#2563EB"))
+                                    .cornerRadius(6)
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(Color(hex: "#161B22"))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: "#10B981"), lineWidth: 1))
+                        .cornerRadius(10)
+                        .padding(.horizontal)
+
+                        // ================= 3. SAVE TO SLOT OR PASTE FROM SLOT =================
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text("SAVE TO SLOT OR PASTE FROM SLOT")
@@ -298,7 +375,7 @@ public struct ContentView: View {
                         .cornerRadius(10)
                         .padding(.horizontal)
 
-                        // ================= 3. LIVE 10-SLOT PREVIEW =================
+                        // ================= 4. LIVE 10-SLOT PREVIEW =================
                         VStack(alignment: .leading, spacing: 6) {
                             Text("LIVE 10-SLOT PREVIEW (TAP 'PASTE' OR RED 'X' TO CLEAR)")
                                 .font(.system(size: 10, weight: .bold))
@@ -332,245 +409,73 @@ public struct ContentView: View {
                             .padding(.top, 4)
                         }
 
-                        // ================= 4. PAIR & SYNC WITH RATT ANDROID =================
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("PAIR & SYNC WITH RATT ANDROID (TWO-WAY WI-FI SYNC)")
-                                .font(.system(size: 10.5, weight: .bold))
-                                .foregroundColor(Color(hex: "#39FF14"))
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Enter the green IP Address shown on your RATT Android screen:")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(Color(hex: "#E6EDF3"))
-
-                                HStack(spacing: 8) {
-                                    TextField("Android Phone IP (e.g. 10.191.126.x)", text: $androidIpDraft)
-                                        .keyboardType(.numbersAndPunctuation)
-                                        .autocapitalization(.none)
-                                        .disableAutocorrection(true)
-                                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                                        .foregroundColor(Color(hex: "#39FF14"))
-                                        .padding(10)
-                                        .background(Color(hex: "#0D1117"))
-                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#2563EB"), lineWidth: 1))
-                                        .cornerRadius(6)
-
-                                    Button("Hide ⌨️") {
-                                        dismissKeyboard()
-                                    }
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(Color(hex: "#C9D1D9"))
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 38)
-                                    .background(Color(hex: "#21262D"))
-                                    .cornerRadius(6)
-                                }
-
-                                Button(action: {
-                                    dismissKeyboard()
-                                    let cleanIp = (androidIpDraft.isEmpty ? androidIpAddress : androidIpDraft)
-                                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !cleanIp.isEmpty else {
-                                        setStatus("Please enter the IP address shown on your RATT Android phone.", ok: false)
-                                        return
-                                    }
-                                    androidIpAddress = cleanIp
-                                    androidIpDraft = cleanIp
-                                    UserDefaults.standard.set(cleanIp, forKey: "paired_android_ip")
-                                    syncWithRemoteDevice(targetIp: cleanIp, platformLabel: "Android")
-                                }) {
-                                    HStack {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                        Text(androidIpAddress.isEmpty ? "🔗 Pair & Sync with Android Now" : "🔄 Sync All 10 Slots with Android (\(androidIpAddress))")
-                                    }
-                                    .font(.system(size: 12.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 40)
-                                    .background(Color(hex: "#2563EB"))
-                                    .cornerRadius(6)
-                                }
-                            }
-                            .padding(10)
-                            .background(Color(hex: "#0D1117"))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: "#2563EB"), lineWidth: 1))
-                            .cornerRadius(8)
-                        }
-                        .padding(14)
-                        .background(Color(hex: "#161B22"))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: "#30363D"), lineWidth: 1))
-                        .cornerRadius(10)
-                        .padding(.horizontal)
-
-                        // ================= 5. IP / WI-FI PC SYNC CARD =================
+                        // ================= 5. MANUAL IP PAIRING (ANDROID & PC) =================
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("THIS IPHONE IP ADDRESS:")
                                         .font(.system(size: 10, weight: .bold))
                                         .foregroundColor(Color(hex: "#8B949E"))
-
                                     Text(iphoneIpAddress)
-                                        .font(.system(size: 20, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 18, weight: .bold, design: .monospaced))
                                         .foregroundColor(Color(hex: "#39FF14"))
                                 }
                                 Spacer()
                                 Button(action: {
                                     dismissKeyboard()
                                     UIPasteboard.general.string = iphoneIpAddress
-                                    setStatus("📋 Copied iPhone IP (\(iphoneIpAddress)) to Clipboard", ok: true)
+                                    setStatus("📋 Copied iPhone IP (\(iphoneIpAddress))", ok: true)
                                 }) {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "doc.on.doc")
-                                        Text("Copy IP")
-                                    }
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(Color(hex: "#00BFFF"))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color(hex: "#0D1117"))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#00BFFF"), lineWidth: 1))
-                                    .cornerRadius(6)
-                                }
-                            }
-
-                            HStack {
-                                Text("Connected PC IP: \(pcIpAddress.isEmpty ? "Not Paired Yet" : pcIpAddress)")
-                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(Color(hex: "#00BFFF"))
-                                Spacer()
-                                Text("(Tap to pair)")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(Color(hex: "#8B949E"))
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                dismissKeyboard()
-                                pairIpDraft = pcIpAddress
-                                showPairDialog.toggle()
-                            }
-
-                            if showPairDialog {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("Enter the PC (or Android) IP Address:")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(Color(hex: "#E6EDF3"))
-
-                                    HStack(spacing: 8) {
-                                        TextField("IP Address (e.g. 10.191.126.253)", text: $pairIpDraft)
-                                            .keyboardType(.numbersAndPunctuation)
-                                            .autocapitalization(.none)
-                                            .disableAutocorrection(true)
-                                            .font(.system(size: 14, weight: .bold, design: .monospaced))
-                                            .foregroundColor(.white)
-                                            .padding(10)
-                                            .background(Color(hex: "#0D1117"))
-                                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#00BFFF"), lineWidth: 1))
-                                            .cornerRadius(6)
-
-                                        Button("Hide ⌨️") {
-                                            dismissKeyboard()
-                                        }
+                                    Text("Copy IP")
                                         .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(Color(hex: "#C9D1D9"))
+                                        .foregroundColor(Color(hex: "#00BFFF"))
                                         .padding(.horizontal, 10)
-                                        .frame(height: 38)
-                                        .background(Color(hex: "#21262D"))
+                                        .padding(.vertical, 6)
+                                        .background(Color(hex: "#0D1117"))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#00BFFF"), lineWidth: 1))
                                         .cornerRadius(6)
-                                    }
-
-                                    HStack(spacing: 8) {
-                                        Button(action: {
-                                            dismissKeyboard()
-                                            let cleanIp = pairIpDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                            guard !cleanIp.isEmpty else {
-                                                setStatus("Please enter a valid IP address.", ok: false)
-                                                return
-                                            }
-                                            pcIpAddress = cleanIp
-                                            UserDefaults.standard.set(cleanIp, forKey: "paired_pc_ip")
-                                            showPairDialog = false
-                                            syncWithRemoteDevice(targetIp: cleanIp, platformLabel: "PC / Phone")
-                                        }) {
-                                            Text("Save & Pair Now")
-                                                .font(.system(size: 12.5, weight: .bold))
-                                                .foregroundColor(.white)
-                                                .frame(maxWidth: .infinity)
-                                                .frame(height: 36)
-                                                .background(Color(hex: "#10B981"))
-                                                .cornerRadius(6)
-                                        }
-
-                                        Button(action: {
-                                            dismissKeyboard()
-                                            showPairDialog = false
-                                        }) {
-                                            Text("Cancel")
-                                                .font(.system(size: 12.5, weight: .bold))
-                                                .foregroundColor(Color(hex: "#C9D1D9"))
-                                                .frame(width: 80, height: 36)
-                                                .background(Color(hex: "#21262D"))
-                                                .cornerRadius(6)
-                                        }
-                                    }
-                                }
-                                .padding(10)
-                                .background(Color(hex: "#0D1117"))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: "#00BFFF"), lineWidth: 1))
-                                .cornerRadius(8)
-                            } else {
-                                Button(action: {
-                                    dismissKeyboard()
-                                    pairIpDraft = pcIpAddress
-                                    showPairDialog = true
-                                }) {
-                                    HStack {
-                                        Image(systemName: "link")
-                                        Text(pcIpAddress.isEmpty ? "Pair with PC (Enter PC IP)" : "Pair / Change PC (\(pcIpAddress))")
-                                    }
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 38)
-                                    .background(Color(hex: "#00BFFF"))
-                                    .cornerRadius(6)
                                 }
                             }
 
                             HStack(spacing: 8) {
-                                Button(action: {
-                                    dismissKeyboard()
-                                    pushAllSlotsToPc()
-                                }) {
-                                    HStack {
-                                        Image(systemName: "arrow.up.circle.fill")
-                                        Text("Push Slots")
-                                    }
-                                    .font(.system(size: 11.5, weight: .bold))
+                                TextField("Android or PC IP (e.g. 192.168.x.x)", text: $androidIpDraft)
+                                    .keyboardType(.numbersAndPunctuation)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .font(.system(size: 13.5, weight: .bold, design: .monospaced))
                                     .foregroundColor(Color(hex: "#39FF14"))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 36)
-                                    .background(Color(hex: "#161B22"))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#10B981"), lineWidth: 1))
+                                    .padding(10)
+                                    .background(Color(hex: "#0D1117"))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#2563EB"), lineWidth: 1))
                                     .cornerRadius(6)
-                                }
 
                                 Button(action: {
                                     dismissKeyboard()
-                                    pullAllSlotsFromPc()
-                                }) {
-                                    HStack {
-                                        Image(systemName: "arrow.down.circle.fill")
-                                        Text("Pull Slots")
+                                    let cleanIp = (androidIpDraft.isEmpty ? (androidIpAddress.isEmpty ? pcIpAddress : androidIpAddress) : androidIpDraft)
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !cleanIp.isEmpty else {
+                                        setStatus("Enter an IP address or tap 'Scan QR Code' above.", ok: false)
+                                        return
                                     }
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundColor(Color(hex: "#00BFFF"))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 36)
-                                    .background(Color(hex: "#161B22"))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: "#00BFFF"), lineWidth: 1))
-                                    .cornerRadius(6)
+                                    androidIpAddress = cleanIp
+                                    androidIpDraft = cleanIp
+                                    UserDefaults.standard.set(cleanIp, forKey: "paired_android_ip")
+                                    syncWithRemoteDevice(targetIp: cleanIp, platformLabel: "Device")
+                                }) {
+                                    Text("Connect")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 38)
+                                        .background(Color(hex: "#2563EB"))
+                                        .cornerRadius(6)
                                 }
+                            }
+
+                            if !pcIpAddress.isEmpty || !androidIpAddress.isEmpty {
+                                Text("Paired: \(allPairedIps.joined(separator: " • "))")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(Color(hex: "#00BFFF"))
                             }
                         }
                         .padding(14)
@@ -602,8 +507,6 @@ public struct ContentView: View {
                 }
 
                 // ================= TRANSPARENT BLACK OVERLAY ON TOP OF KEYBOARD =================
-                // Appears directly on top of the keyboard in a transparent black background
-                // when the user clicks "Paste from Slot"!
                 if showPasteOverlayAboveKeyboard {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -705,6 +608,247 @@ public struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
                 emptySlotsOnExit()
             }
+            // ================= SETTINGS SHEET =================
+            .sheet(isPresented: $showSettingsSheet) {
+                NavigationView {
+                    ZStack {
+                        Color(hex: "#0A0D12").ignoresSafeArea()
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                // Keyboard Settings
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("RATT KEYBOARD SETTINGS")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(Color(hex: "#39FF14"))
+                                    Text("To use 'Paste from RATT v2' on your keyboard inside WhatsApp, Messages, or Notes:\n1. Tap 'Open iOS Keyboard Settings' below\n2. Go to Keyboards → Add 'RATT v2'\n3. Enable 'Allow Full Access'")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(Color(hex: "#C9D1D9"))
+                                    Button(action: {
+                                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                                            UIApplication.shared.open(url)
+                                        }
+                                    }) {
+                                        HStack {
+                                            Image(systemName: "gearshape.fill")
+                                            Text("Open iOS Keyboard Settings")
+                                        }
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 40)
+                                        .background(Color(hex: "#238636"))
+                                        .cornerRadius(8)
+                                    }
+                                }
+                                .padding(14)
+                                .background(Color(hex: "#161B22"))
+                                .cornerRadius(10)
+
+                                // Subscription Settings
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("SUBSCRIPTION & PLAN")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(Color(hex: "#00BFFF"))
+                                    Text("Active Plan: \(userTier.rawValue.uppercased())")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.white)
+                                    Button(action: {
+                                        showSettingsSheet = false
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                            showUpgradeAlert = true
+                                        }
+                                    }) {
+                                        Text("Manage / Upgrade Plan")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 38)
+                                            .background(Color(hex: "#00BFFF"))
+                                            .cornerRadius(8)
+                                    }
+                                }
+                                .padding(14)
+                                .background(Color(hex: "#161B22"))
+                                .cornerRadius(10)
+
+                                // Paired Devices Settings
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("PAIRED DEVICES")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(Color(hex: "#00BFFF"))
+                                    Text("This iPhone IP: \(iphoneIpAddress)")
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundColor(Color(hex: "#39FF14"))
+                                    Text("Paired PC IP: \(pcIpAddress.isEmpty ? "None" : pcIpAddress)")
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundColor(.white)
+                                    Text("Paired Android IP: \(androidIpAddress.isEmpty ? "None" : androidIpAddress)")
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundColor(.white)
+                                    Button(action: {
+                                        pcIpAddress = ""
+                                        androidIpAddress = ""
+                                        androidIpDraft = ""
+                                        UserDefaults.standard.removeObject(forKey: "paired_pc_ip")
+                                        UserDefaults.standard.removeObject(forKey: "paired_android_ip")
+                                        setStatus("Reset paired devices.", ok: true)
+                                    }) {
+                                        Text("Reset Paired Devices")
+                                            .font(.system(size: 12.5, weight: .bold))
+                                            .foregroundColor(Color(hex: "#EF4444"))
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 36)
+                                            .background(Color(hex: "#21262D"))
+                                            .cornerRadius(8)
+                                    }
+                                }
+                                .padding(14)
+                                .background(Color(hex: "#161B22"))
+                                .cornerRadius(10)
+                            }
+                            .padding()
+                        }
+                    }
+                    .navigationTitle("RATT Settings")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("Done") { showSettingsSheet = false }
+                        }
+                    }
+                }
+            }
+            // ================= HELP SHEET (INCLUDES iOS 15+ COMPATIBILITY INFO ONLY HERE) =================
+            .sheet(isPresented: $showHelpSheet) {
+                NavigationView {
+                    ZStack {
+                        Color(hex: "#0A0D12").ignoresSafeArea()
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("COMPATIBILITY")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(Color(hex: "#39FF14"))
+                                    Text("RATT v2 for iOS is compatible with iOS 15 and newer across all supported iPhone and iPad models.")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(hex: "#161B22"))
+                                .cornerRadius(10)
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("HOW TO PAIR WITH QR CODE (PC, ANDROID & iOS)")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(Color(hex: "#00BFFF"))
+                                    Text("1. Make sure both devices are on the same Wi-Fi network (or Personal Hotspot).\n2. On the other device (RATT PC or RATT Android), open its QR Code.\n3. On RATT iOS, tap 'Scan QR Code' and point your camera at the QR Code.\n4. Or tap 'Show My QR' on iPhone and scan it from RATT Android.")
+                                        .font(.system(size: 12.5))
+                                        .foregroundColor(Color(hex: "#C9D1D9"))
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(hex: "#161B22"))
+                                .cornerRadius(10)
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("HOW TO PASTE FROM ANY SLOT")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(Color(hex: "#00BFFF"))
+                                    Text("• In RATT iOS: Tap 'Paste from Slot' to open the transparent black slot list on top of the keyboard and choose any filled slot.\n• On the RATT v2 Keyboard (in Messages, WhatsApp, Notes): Tap 'Paste from RATT v2' at the top of the keyboard to view and paste from any filled slot.")
+                                        .font(.system(size: 12.5))
+                                        .foregroundColor(Color(hex: "#C9D1D9"))
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(hex: "#161B22"))
+                                .cornerRadius(10)
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("ZERO-KNOWLEDGE SECURITY")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(Color(hex: "#39FF14"))
+                                    Text("All slots are encrypted locally using AES-256-GCM. Zero cloud tracking — synchronization happens strictly over your local Wi-Fi network.")
+                                        .font(.system(size: 12.5))
+                                        .foregroundColor(Color(hex: "#C9D1D9"))
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(hex: "#161B22"))
+                                .cornerRadius(10)
+                            }
+                            .padding()
+                        }
+                    }
+                    .navigationTitle("RATT Help")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("Done") { showHelpSheet = false }
+                        }
+                    }
+                }
+            }
+            // ================= SHOW MY QR CODE SHEET =================
+            .sheet(isPresented: $showMyQRSheet) {
+                let payload = RattQRCodeHelper.buildPairingPayload(
+                    ip: iphoneIpAddress,
+                    token: dataManager.getOrCreateSyncToken(),
+                    port: 49211
+                )
+                NavigationView {
+                    ZStack {
+                        Color(hex: "#0A0D12").ignoresSafeArea()
+                        VStack(spacing: 16) {
+                            Text("Scan this QR code from RATT Android or RATT PC")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                                .multilineTextAlignment(.center)
+
+                            if let qrImg = RattQRCodeHelper.generateQRImage(from: payload) {
+                                Image(uiImage: qrImg)
+                                    .interpolation(.none)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 240, height: 240)
+                                    .padding(16)
+                                    .background(Color.white)
+                                    .cornerRadius(14)
+                            }
+
+                            Text("iPhone IP: \(iphoneIpAddress)  •  Port: 49211")
+                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .foregroundColor(Color(hex: "#39FF14"))
+
+                            Text("Ensure both devices are connected to the same Wi-Fi or Personal Hotspot.")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(Color(hex: "#8B949E"))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                        }
+                        .padding()
+                    }
+                    .navigationTitle("My RATT QR Code")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("Done") { showMyQRSheet = false }
+                        }
+                    }
+                }
+            }
+            // ================= SCAN QR CODE SHEET =================
+            .sheet(isPresented: $showQRScannerSheet) {
+                QRScannerSheet(
+                    onCodeScanned: { scanned in
+                        showQRScannerSheet = false
+                        handleScannedQRCode(scanned)
+                    },
+                    onCancel: {
+                        showQRScannerSheet = false
+                    }
+                )
+            }
             .alert("⭐ RATT Subscription & Licensing", isPresented: $showUpgradeAlert) {
                 Button("Basic (Free) - 10 Slots (Text/Links/Images/SVG)") {
                     userTier = .basic
@@ -748,10 +892,7 @@ public struct ContentView: View {
                 .foregroundColor(hasData ? .white : slotColor)
                 .frame(width: 30, height: 24)
                 .background(hasData ? slotColor : Color(hex: "#161B22"))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(slotColor, lineWidth: 1)
-                )
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(slotColor, lineWidth: 1))
                 .cornerRadius(4)
 
             if hasData {
@@ -800,7 +941,6 @@ public struct ContentView: View {
             }
             .buttonStyle(PlainButtonStyle())
 
-            // Red X Button — Immediately clears this slot
             Button(action: {
                 clearSlot(slotId: slotId)
             }) {
@@ -827,6 +967,37 @@ public struct ContentView: View {
     private func setStatus(_ msg: String, ok: Bool) {
         statusMessage = msg
         statusIsSuccess = ok
+    }
+
+    private func handleScannedQRCode(_ rawCode: String) {
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = trimmed.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let ip = (json["ip"] as? String) ?? (json["host"] as? String), !ip.isEmpty {
+            if let tok = (json["token"] as? String) ?? (json["sync_token"] as? String), !tok.isEmpty {
+                dataManager.setSyncToken(tok)
+            }
+            let dev = (json["device"] as? String ?? "Device")
+            if dev.uppercased() == "PC" {
+                pcIpAddress = ip
+                UserDefaults.standard.set(ip, forKey: "paired_pc_ip")
+            } else {
+                androidIpAddress = ip
+                androidIpDraft = ip
+                UserDefaults.standard.set(ip, forKey: "paired_android_ip")
+            }
+            syncWithRemoteDevice(targetIp: ip, platformLabel: dev)
+            return
+        }
+        // Fallback if QR only contains an IP string
+        if trimmed.contains(".") && trimmed.count <= 20 {
+            androidIpAddress = trimmed
+            androidIpDraft = trimmed
+            UserDefaults.standard.set(trimmed, forKey: "paired_android_ip")
+            syncWithRemoteDevice(targetIp: trimmed, platformLabel: "Device")
+        } else {
+            setStatus("⚠️ Unrecognized QR code. Scan a RATT QR code from PC or Android.", ok: false)
+        }
     }
 
     private func loadPreferences() {
@@ -870,7 +1041,7 @@ public struct ContentView: View {
         sendSlotToAllPairedPeers(slotId: slotId, text: text)
         refreshSlots()
         if okStore || okGroup {
-            setStatus("✅ Saved to Slot #\(slotId)! Click 'Paste from Slot' to choose which slot to paste.", ok: true)
+            setStatus("✅ Saved to Slot #\(slotId)!", ok: true)
         } else {
             setStatus("⚠️ Security Guard blocked unsafe link or script in Slot #\(slotId).", ok: false)
         }
@@ -1025,45 +1196,58 @@ public struct ContentView: View {
         setStatus("🔄 Connecting to \(platformLabel) (\(targetIp))...", ok: true)
         let myIp = dataManager.getDeviceIpAddress()
         let token = dataManager.getOrCreateSyncToken()
+        let group = DispatchGroup()
+        var succeeded = false
+        var pulledCount = 0
+        var lastErrorMsg = ""
 
+        // 1. /pair handshake + pull on both 49210 and 49211
         for port in [49210, 49211] {
-            if let pairUrl = URL(string: "http://\(targetIp):\(port)/pair") {
-                var req = URLRequest(url: pairUrl)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 2.5
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.setValue(token, forHTTPHeaderField: "X-RATT-Token")
-                let payload: [String: Any] = [
-                    "action": "PAIR",
-                    "device": "iOS",
-                    "phone_ip": myIp,
-                    "sync_token": token,
-                    "timestamp": Int(Date().timeIntervalSince1970),
-                    "nonce": UUID().uuidString
-                ]
-                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-                URLSession.shared.dataTask(with: req) { data, _, _ in
-                    if let data = data,
-                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        if let remoteTok = json["sync_token"] as? String, !remoteTok.isEmpty {
-                            self.dataManager.setSyncToken(remoteTok)
-                        }
-                        if let slots = json["slots"] as? [String: String] {
-                            for (k, v) in slots {
-                                if let sId = Int(k), (1...10).contains(sId), !v.isEmpty {
-                                    _ = self.store.encryptAndStore(slot: sId, text: v)
-                                    _ = self.dataManager.saveSlot(id: sId, content: v)
-                                }
-                            }
-                            DispatchQueue.main.async {
-                                self.refreshSlots()
+            guard let pairUrl = URL(string: "http://\(targetIp):\(port)/pair") else { continue }
+            group.enter()
+            var req = URLRequest(url: pairUrl)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 3.5
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(token, forHTTPHeaderField: "X-RATT-Token")
+            let payload: [String: Any] = [
+                "action": "PAIR",
+                "device": "iOS",
+                "phone_ip": myIp,
+                "sync_token": token,
+                "timestamp": Int(Date().timeIntervalSince1970),
+                "nonce": UUID().uuidString
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+            URLSession.shared.dataTask(with: req) { data, resp, err in
+                defer { group.leave() }
+                if let err = err {
+                    lastErrorMsg = err.localizedDescription
+                    return
+                }
+                guard let httpResp = resp as? HTTPURLResponse, (200...299).contains(httpResp.statusCode) else {
+                    return
+                }
+                succeeded = true
+                if let data = data,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let remoteTok = json["sync_token"] as? String, !remoteTok.isEmpty {
+                        self.dataManager.setSyncToken(remoteTok)
+                    }
+                    if let slots = json["slots"] as? [String: String] {
+                        for (k, v) in slots {
+                            if let sId = Int(k), (1...10).contains(sId), !v.isEmpty {
+                                _ = self.store.encryptAndStore(slot: sId, text: v)
+                                _ = self.dataManager.saveSlot(id: sId, content: v)
+                                pulledCount += 1
                             }
                         }
                     }
-                }.resume()
-            }
+                }
+            }.resume()
         }
 
+        // 2. Push all filled iPhone slots to both 49210 and 49211
         var pushedCount = 0
         for s in 1...10 {
             if let text = slotPreviews[s] ?? store.decryptSlot(s), !text.isEmpty {
@@ -1089,32 +1273,14 @@ public struct ContentView: View {
             }
         }
 
-        for port in [49210, 49211] {
-            guard let pullUrl = URL(string: "http://\(targetIp):\(port)/get_all_slots") else { continue }
-            var pullReq = URLRequest(url: pullUrl)
-            pullReq.httpMethod = "GET"
-            pullReq.timeoutInterval = 3.5
-            pullReq.setValue(token, forHTTPHeaderField: "X-RATT-Token")
-            URLSession.shared.dataTask(with: pullReq) { data, resp, _ in
-                guard let httpResp = resp as? HTTPURLResponse, httpResp.statusCode == 200,
-                      let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let slots = json["slots"] as? [String: String] else {
-                    return
-                }
-                var pulledCount = 0
-                for (k, v) in slots {
-                    if let sId = Int(k), (1...10).contains(sId), !v.isEmpty {
-                        _ = self.store.encryptAndStore(slot: sId, text: v)
-                        _ = self.dataManager.saveSlot(id: sId, content: v)
-                        pulledCount += 1
-                    }
-                }
-                DispatchQueue.main.async {
-                    self.refreshSlots()
-                    self.setStatus("✅ Synced with \(platformLabel) (\(targetIp)): Pushed \(pushedCount), Pulled \(pulledCount) slot(s)!", ok: true)
-                }
-            }.resume()
+        group.notify(queue: .main) {
+            self.refreshSlots()
+            if succeeded {
+                self.setStatus("✅ Connected & Synced with \(platformLabel) (\(targetIp)): Pushed \(pushedCount), Pulled \(pulledCount) slot(s)!", ok: true)
+            } else {
+                let detail = lastErrorMsg.isEmpty ? "No response on port 49210/49211" : lastErrorMsg
+                self.setStatus("⚠️ Could not reach \(platformLabel) at \(targetIp) (\(detail)). Check same Wi-Fi/Hotspot & Local Network permission.", ok: false)
+            }
         }
     }
 
@@ -1155,25 +1321,5 @@ public struct ContentView: View {
                 }.resume()
             }
         }
-    }
-
-    private func pullAllSlotsFromPc() {
-        let ips = allPairedIps
-        guard let target = ips.first else {
-            showPairDialog = true
-            setStatus("Please enter your PC or Android IP address first.", ok: false)
-            return
-        }
-        syncWithRemoteDevice(targetIp: target, platformLabel: "Paired Device")
-    }
-
-    private func pushAllSlotsToPc() {
-        let ips = allPairedIps
-        guard let target = ips.first else {
-            showPairDialog = true
-            setStatus("Please enter your PC or Android IP address first.", ok: false)
-            return
-        }
-        syncWithRemoteDevice(targetIp: target, platformLabel: "Paired Device")
     }
 }

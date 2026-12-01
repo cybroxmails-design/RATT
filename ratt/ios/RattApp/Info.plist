@@ -27,6 +27,8 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>NSCameraUsageDescription</key>
+    <string>RATT v2 uses your camera to scan QR codes on RATT PC or RATT Android for instant local Wi-Fi pairing.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>RATT v2 uses your local network (Port 49211) to securely synchronize encrypted clipboard slots between your Desktop and iPhone Keyboard.</string>
     <key>NSBonjourServices</key>
