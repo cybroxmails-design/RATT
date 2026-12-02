@@ -1389,7 +1389,11 @@ class MainActivity : Activity() {
                 val kb = (fileBytes.size / 1024).coerceAtLeast(1)
                 val sizeLabel = if (kb >= 1024) String.format("%.1f MB", kb / 1024.0) else "$kb KB"
                 val label = "📎 $fileName ($sizeLabel, SHA-256 ✓)"
-                SlotRepository.put(targetSlot, label)
+                val localDir = java.io.File(filesDir, "ratt_files").apply { mkdirs() }
+                val localFile = java.io.File(localDir, "slot_${targetSlot}_${java.io.File(fileName).name}")
+                localFile.writeBytes(fileBytes)
+                SlotRepository.putVerifiedFileSlot(targetSlot, label, localFile.absolutePath, fileName, mime)
+                FloatingAssistService.activeInstance?.refreshSlotBadge(targetSlot)
                 onSlotUpdated(targetSlot, label)
 
                 val prefs = getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
@@ -1548,27 +1552,73 @@ class MainActivity : Activity() {
                 }
             }
 
-            // 2. Pull all filled slots from iOS / macOS into Android
+                // 2. Pull all filled slots (including lossless binary file_slots) from PC / iOS / macOS into Android
             for (port in ports) {
                 try {
                     val url = URL("http://$targetIp:$port/get_all_slots")
                     val conn = url.openConnection() as HttpURLConnection
                     conn.requestMethod = "GET"
-                    conn.connectTimeout = 2500
-                    conn.readTimeout = 2500
+                    conn.connectTimeout = 3000
+                    conn.readTimeout = 5000
                     conn.setRequestProperty("X-RATT-Token", token)
                     if (conn.responseCode in 200..299) {
                         val body = conn.inputStream.bufferedReader().readText()
                         val json = JSONObject(body)
                         val slotsObj = json.optJSONObject("slots")
-                        if (slotsObj != null) {
-                            for (slotId in 1..10) {
-                                val remoteText = slotsObj.optString(slotId.toString(), "")
-                                if (remoteText.isNotEmpty()) {
-                                    SlotRepository.put(slotId, remoteText)
-                                    FloatingAssistService.activeInstance?.updateSlotFromExternal(slotId, remoteText)
-                                    pulled++
-                                }
+                        val fileSlotsObj = json.optJSONObject("file_slots")
+                        for (slotId in 1..10) {
+                            val fileMeta = fileSlotsObj?.optJSONObject(slotId.toString())
+                            if (fileMeta != null) {
+                                // Download lossless raw binary file from GET /download_slot?slot=N
+                                try {
+                                    val dlUrl = URL("http://$targetIp:$port/download_slot?slot=$slotId")
+                                    val dlConn = dlUrl.openConnection() as HttpURLConnection
+                                    dlConn.requestMethod = "GET"
+                                    dlConn.connectTimeout = 5000
+                                    dlConn.readTimeout = 60000
+                                    dlConn.setRequestProperty("X-RATT-Token", token)
+                                    if (dlConn.responseCode in 200..299) {
+                                        val rawName = fileMeta.optString("file_name", "slot_${slotId}.bin")
+                                        val safeName = java.io.File(rawName).name.ifEmpty { "slot_${slotId}.bin" }
+                                        val mime = fileMeta.optString("mime", "application/octet-stream")
+                                        val expectedSha = (dlConn.getHeaderField("X-SHA256") ?: fileMeta.optString("sha256", "")).trim().lowercase()
+                                        val dir = java.io.File(filesDir, "ratt_files").apply { mkdirs() }
+                                        val destFile = java.io.File(dir, "slot_${slotId}_$safeName")
+                                        val digest = java.security.MessageDigest.getInstance("SHA-256")
+                                        var totalBytes = 0L
+                                        val buf = ByteArray(65536)
+                                        dlConn.inputStream.use { inp ->
+                                            destFile.outputStream().use { out ->
+                                                while (true) {
+                                                    val n = inp.read(buf)
+                                                    if (n <= 0) break
+                                                    out.write(buf, 0, n)
+                                                    digest.update(buf, 0, n)
+                                                    totalBytes += n
+                                                }
+                                            }
+                                        }
+                                        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                                        if (totalBytes > 0L && (expectedSha.isEmpty() || actualSha == expectedSha)) {
+                                            RattHttpSyncServer.exportToPublicDownloads(this@MainActivity, destFile, safeName, mime)
+                                            val kb = (totalBytes / 1024L).coerceAtLeast(1L)
+                                            val sizeLabel = if (kb >= 1024L) String.format("%.1f MB", kb / 1024.0) else "$kb KB"
+                                            val label = "📎 $safeName ($sizeLabel, SHA-256 ✓)"
+                                            SlotRepository.putVerifiedFileSlot(slotId, label, destFile.absolutePath, safeName, mime)
+                                            FloatingAssistService.activeInstance?.refreshSlotBadge(slotId)
+                                            pulled++
+                                        } else {
+                                            destFile.delete()
+                                        }
+                                    }
+                                } catch (_: Exception) {}
+                                continue
+                            }
+                            val remoteText = slotsObj?.optString(slotId.toString(), "") ?: ""
+                            if (remoteText.isNotEmpty()) {
+                                SlotRepository.put(slotId, remoteText)
+                                FloatingAssistService.activeInstance?.refreshSlotBadge(slotId)
+                                pulled++
                             }
                         }
                         break

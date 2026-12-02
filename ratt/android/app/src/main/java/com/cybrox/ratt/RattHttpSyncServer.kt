@@ -149,7 +149,7 @@ object RattHttpSyncServer {
         return blocked.none { lower.endsWith(it) }
     }
 
-    private fun exportToPublicDownloads(appContext: Context, srcFile: java.io.File, fileName: String, mimeType: String) {
+    internal fun exportToPublicDownloads(appContext: Context, srcFile: java.io.File, fileName: String, mimeType: String) {
         try {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 val values = android.content.ContentValues().apply {
@@ -214,13 +214,12 @@ object RattHttpSyncServer {
             return
         }
         exportToPublicDownloads(appContext, destFile, safeName, mime)
-        SlotRepository.slotFilePaths[slotId] = destFile.absolutePath
         val kb = (contentLength / 1024L).coerceAtLeast(1L)
         val sizeLabel = if (kb >= 1024L) String.format("%.1f MB", kb / 1024.0) else "$kb KB"
         val label = "📎 $safeName ($sizeLabel, SHA-256 ✓)"
-        // Bypass Basic-tier text path check for verified incoming /sync_file binary streams
-        SlotRepository.putVerifiedFileSlot(slotId, label, destFile.absolutePath)
-        FloatingAssistService.activeInstance?.updateSlotFromExternal(slotId, label)
+        // Store verified lossless file slot without deleting destFile or running Basic-tier text filters
+        SlotRepository.putVerifiedFileSlot(slotId, label, destFile.absolutePath, safeName, mime)
+        FloatingAssistService.activeInstance?.refreshSlotBadge(slotId)
         MainActivity.activeInstance?.onSlotUpdated(slotId, label)
 
         val resp = JSONObject().apply {
@@ -293,6 +292,7 @@ object RattHttpSyncServer {
 
                 // 0. Lossless Raw Binary File / Audio / Video / Document / Diagram Stream (`POST /sync_file`)
                 if (httpMethod == "POST" && requestPath.startsWith("/sync_file")) {
+                    client.soTimeout = 60000
                     handleStreamingFileUpload(client, input, headers, appContext)
                     client.close()
                     return@thread

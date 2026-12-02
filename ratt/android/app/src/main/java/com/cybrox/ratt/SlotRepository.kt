@@ -65,6 +65,8 @@ object SlotRepository {
     private val rawRamMirrors = ConcurrentHashMap<Int, ByteArray>()
     val liveSlots = ConcurrentHashMap<Int, RattSlot>()
     val slotFilePaths = ConcurrentHashMap<Int, String>()
+    val slotFileNames = ConcurrentHashMap<Int, String>()
+    val slotMimeTypes = ConcurrentHashMap<Int, String>()
     val clearedSlots: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
     private var appContext: Context? = null
     private val listeners = mutableListOf<() -> Unit>()
@@ -233,13 +235,21 @@ object SlotRepository {
     }
 
     /**
-     * Store a verified lossless file/media slot received over `/sync_file` (SHA-256 verified).
+     * Store a verified lossless file/media slot received over `/sync_file` or `/download_slot` (SHA-256 verified).
+     * Never deletes `filePath` if it already matches the target path.
      */
-    fun putVerifiedFileSlot(slotId: Int, label: String, filePath: String) {
+    fun putVerifiedFileSlot(slotId: Int, label: String, filePath: String, fileName: String = "", mimeType: String = "application/octet-stream") {
         if (slotId !in 1..10) return
+        val prevPath = slotFilePaths[slotId]
+        if (prevPath == filePath) {
+            // Detach before clear() so clear() does NOT delete the newly written file on disk
+            slotFilePaths.remove(slotId)
+        }
         clear(slotId)
         clearedSlots.remove(slotId)
         slotFilePaths[slotId] = filePath
+        if (fileName.isNotEmpty()) slotFileNames[slotId] = fileName
+        if (mimeType.isNotEmpty()) slotMimeTypes[slotId] = mimeType
         val rawBytes = label.toByteArray(Charsets.UTF_8)
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -249,6 +259,10 @@ object SlotRepository {
             encryptedBuffers[slotId] = Pair(iv, cipherText)
             liveSlots[slotId] = RattSlot(slotId, cipherText, iv, label)
             persistEncryptedPrefs(slotId, iv, cipherText)
+        } catch (_: Exception) {
+            // Fallback if Keystore is temporarily unavailable so the slot still displays on screen
+            val emptyIv = ByteArray(12)
+            liveSlots[slotId] = RattSlot(slotId, rawBytes.copyOf(), emptyIv, label)
         } finally {
             Arrays.fill(rawBytes, 0.toByte())
         }

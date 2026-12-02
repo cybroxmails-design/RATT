@@ -371,7 +371,8 @@ class AndroidBridgePlatform(BasePlatform):
 
         if target_ip and target_ip not in ("127.0.0.1", "localhost"):
             # 1. Lossless Binary Streaming (/sync_file) for documents, media, diagrams, and images
-            if packet.get("kind") in ("files", "image", "diagram") and packet.get("data_b64"):
+            is_binary_slot = packet.get("kind") in ("files", "image", "diagram")
+            if is_binary_slot and packet.get("data_b64"):
                 try:
                     raw_file_bytes = base64.b64decode(packet["data_b64"].encode("ascii"))
                     fname = packet.get("file_name") or (
@@ -391,8 +392,8 @@ class AndroidBridgePlatform(BasePlatform):
                 except Exception:
                     pass
 
-            # 2. HTTP JSON POST for text / links / clear commands
-            if not delivered:
+            # 2. HTTP JSON POST for text / links / clear commands ONLY (never downgrade binary files to text paths)
+            if not delivered and not is_binary_slot:
                 for target_port in (ANDROID_BRIDGE_PORT, 49211):
                     try:
                         import urllib.request
@@ -765,7 +766,7 @@ def stream_file_to_peer(
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=20.0) as resp:
+            with urllib.request.urlopen(req, timeout=60.0) as resp:
                 if 200 <= resp.status < 300:
                     return True, f"Sent lossless {safe_name} ({len(file_bytes):,} bytes, SHA-256 verified)"
         except Exception as exc:
@@ -1094,16 +1095,106 @@ def _handle_pc_sync_client(client, addr, clipboard_manager):
                 return
         body = body_part[:content_len].decode("utf-8", errors="ignore") if content_len else body_part.decode("utf-8", errors="ignore")
 
-        if request_path.startswith("/get_all_slots"):
+        if request_path.startswith("/download_slot"):
+            import mimetypes
+            import urllib.parse
             if not _verify_sync_request_auth(headers_map, {}, peer_ip):
                 _send_sync_http(client, "401 Unauthorized", {"status": "error", "error": "Authentication required"})
                 return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(request_path).query)
+            try:
+                slot_id = max(1, min(10, int((qs.get("slot") or ["1"])[0])))
+            except Exception:
+                slot_id = 1
+            s_obj = clipboard_manager.get_slot(slot_id)
+            from ratt.clipboard_manager import SlotContentType
+            if not s_obj or s_obj.is_empty:
+                _send_sync_http(client, "404 Not Found", {"status": "error", "error": "Slot is empty"})
+                return
+            raw_bytes = None
+            fname = None
+            mime = "application/octet-stream"
+            if s_obj.content_type == SlotContentType.FILES:
+                files = s_obj.files
+                if files and os.path.exists(files[0]):
+                    with open(files[0], "rb") as fp:
+                        raw_bytes = fp.read()
+                    fname = os.path.basename(files[0])
+                    mime = mimetypes.guess_type(files[0])[0] or "application/octet-stream"
+            elif s_obj.content_type in (SlotContentType.IMAGE, SlotContentType.DIAGRAM):
+                bundle = s_obj.get_bundle()
+                fmts = bundle.get("formats", {})
+                raw_bytes = fmts.get("PNG") or fmts.get("png") or fmts.get("image/svg+xml") or fmts.get("CF_DIB")
+                is_svg = "image/svg+xml" in fmts
+                fname = f"slot_{slot_id}_diagram.svg" if is_svg else f"slot_{slot_id}_image.png"
+                mime = "image/svg+xml" if is_svg else "image/png"
+            if not raw_bytes or not fname:
+                _send_sync_http(client, "404 Not Found", {"status": "error", "error": "No binary file in slot"})
+                return
+            sha_hex = hashlib.sha256(raw_bytes).hexdigest()
+            enc_name = urllib.parse.quote(fname)
+            hdr = (
+                f"HTTP/1.1 200 OK\r\n"
+                f"Content-Type: {mime}\r\n"
+                f"Content-Length: {len(raw_bytes)}\r\n"
+                f"X-Slot-Id: {slot_id}\r\n"
+                f"X-File-Name: {enc_name}\r\n"
+                f"X-Mime-Type: {mime}\r\n"
+                f"X-SHA256: {sha_hex}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii")
+            client.sendall(hdr)
+            client.sendall(raw_bytes)
+            return
+
+        if request_path.startswith("/get_all_slots"):
+            import mimetypes
+            if not _verify_sync_request_auth(headers_map, {}, peer_ip):
+                _send_sync_http(client, "401 Unauthorized", {"status": "error", "error": "Authentication required"})
+                return
+            from ratt.clipboard_manager import SlotContentType
             slots_out = {}
+            file_slots_out = {}
             all_slots = clipboard_manager.get_all_slots()
             for s_num in range(1, 11):
                 s_obj = all_slots.get(s_num)
-                slots_out[str(s_num)] = (s_obj.content or s_obj.preview or "") if (s_obj and not s_obj.is_empty) else ""
-            _send_sync_http(client, "200 OK", {"status": "ok", "slots": slots_out})
+                if not s_obj or s_obj.is_empty:
+                    slots_out[str(s_num)] = ""
+                    continue
+                if s_obj.content_type == SlotContentType.FILES:
+                    files = s_obj.files
+                    if files and os.path.exists(files[0]):
+                        f0 = files[0]
+                        sz = os.path.getsize(f0)
+                        if sz <= MAX_SYNC_FILE_BYTES:
+                            with open(f0, "rb") as fp:
+                                sha_hex = hashlib.sha256(fp.read()).hexdigest()
+                            file_slots_out[str(s_num)] = {
+                                "file_name": os.path.basename(f0),
+                                "mime": mimetypes.guess_type(f0)[0] or "application/octet-stream",
+                                "bytes": sz,
+                                "sha256": sha_hex,
+                                "kind": "files",
+                            }
+                    # Never leak raw PC file path string as plain text to mobile
+                    slots_out[str(s_num)] = ""
+                elif s_obj.content_type in (SlotContentType.IMAGE, SlotContentType.DIAGRAM):
+                    bundle = s_obj.get_bundle()
+                    fmts = bundle.get("formats", {})
+                    raw_img = fmts.get("PNG") or fmts.get("png") or fmts.get("image/svg+xml") or fmts.get("CF_DIB")
+                    if raw_img:
+                        is_svg = "image/svg+xml" in fmts
+                        file_slots_out[str(s_num)] = {
+                            "file_name": f"slot_{s_num}_diagram.svg" if is_svg else f"slot_{s_num}_image.png",
+                            "mime": "image/svg+xml" if is_svg else "image/png",
+                            "bytes": len(raw_img),
+                            "sha256": hashlib.sha256(raw_img).hexdigest(),
+                            "kind": "diagram" if is_svg else "image",
+                        }
+                    slots_out[str(s_num)] = ""
+                else:
+                    slots_out[str(s_num)] = s_obj.content or s_obj.preview or ""
+            _send_sync_http(client, "200 OK", {"status": "ok", "slots": slots_out, "file_slots": file_slots_out})
             return
 
         if body:

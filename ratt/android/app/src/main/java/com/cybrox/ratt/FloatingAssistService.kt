@@ -387,15 +387,19 @@ class FloatingAssistService : Service() {
         }
     }
 
-    fun updateSlotFromExternal(slotId: Int, content: String) {
-        if (slotId in 1..10 && content.isNotEmpty()) {
-            SlotRepository.put(slotId, content)
-        }
+    fun refreshSlotBadge(slotId: Int) {
         Handler(Looper.getMainLooper()).post {
             bubbleView.updateBadgeState()
             overlayMenuView?.refreshBadgeState(slotId)
             overlayMenuView?.refreshSlotsList()
         }
+    }
+
+    fun updateSlotFromExternal(slotId: Int, content: String) {
+        if (slotId in 1..10 && content.isNotEmpty()) {
+            SlotRepository.put(slotId, content)
+        }
+        refreshSlotBadge(slotId)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

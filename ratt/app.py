@@ -1075,25 +1075,29 @@ class RattApp:
         pc_slots = self.clipboard_manager.get_all_slots()
         from ratt.clipboard_manager import SlotContentType
         pushed_count = 0
+        file_push_errors = []
         for slot_num, slot_obj in pc_slots.items():
             if slot_obj and not slot_obj.is_empty:
-                # Always stream raw binary files/media/images/diagrams directly via /sync_file
-                if slot_obj.content_type == SlotContentType.FILES and getattr(slot_obj, "files", None):
-                    first_file = slot_obj.files[0]
-                    if os.path.exists(first_file):
+                # Always stream raw binary files/media/images/diagrams directly via /sync_file (NEVER fall back to PC path text!)
+                if slot_obj.content_type == SlotContentType.FILES:
+                    files = slot_obj.files
+                    if files and os.path.exists(files[0]):
+                        first_file = files[0]
                         try:
                             import mimetypes
                             with open(first_file, "rb") as fp:
                                 raw_bytes = fp.read()
                             mime = mimetypes.guess_type(first_file)[0] or "application/octet-stream"
-                            ok_f, _ = android_bridge.stream_file_to_peer(
+                            ok_f, msg_f = android_bridge.stream_file_to_peer(
                                 paired_ip, slot_num, raw_bytes, os.path.basename(first_file), mime, "files", ports=(49210, 49211)
                             )
                             if ok_f:
                                 pushed_count += 1
-                                continue
-                        except Exception:
-                            pass
+                            else:
+                                file_push_errors.append(f"Slot {slot_num} ({os.path.basename(first_file)}): {msg_f}")
+                        except Exception as exc:
+                            file_push_errors.append(f"Slot {slot_num}: {exc}")
+                    continue
                 elif slot_obj.content_type in (SlotContentType.IMAGE, SlotContentType.DIAGRAM):
                     bundle = slot_obj.get_bundle()
                     fmts = bundle.get("formats", {})
@@ -1102,12 +1106,14 @@ class RattApp:
                         is_svg = "image/svg+xml" in fmts
                         fname = f"slot_{slot_num}_diagram.svg" if is_svg else f"slot_{slot_num}_image.png"
                         mime = "image/svg+xml" if is_svg else "image/png"
-                        ok_i, _ = android_bridge.stream_file_to_peer(
+                        ok_i, msg_i = android_bridge.stream_file_to_peer(
                             paired_ip, slot_num, raw_img, fname, mime, "diagram" if is_svg else "image", ports=(49210, 49211)
                         )
                         if ok_i:
                             pushed_count += 1
-                            continue
+                        else:
+                            file_push_errors.append(f"Slot {slot_num} ({fname}): {msg_i}")
+                    continue
                 slot_str = str(slot_num)
                 phone_content = phone_slots.get(slot_str, "")
                 pc_content = slot_obj.content or slot_obj.preview or ""
@@ -1130,7 +1136,11 @@ class RattApp:
         self._refresh_slots()
         self.daemon.sync_now()
 
-        if pulled_count > 0 or cleared_count > 0 or pushed_count > 0:
+        if file_push_errors and pushed_count == 0:
+            self.show_notification(
+                f"File sync failed: {'; '.join(file_push_errors[:2])}", is_error=True
+            )
+        elif pulled_count > 0 or cleared_count > 0 or pushed_count > 0:
             details = []
             if pulled_count > 0:
                 details.append(f"Pulled {pulled_count}")
@@ -1138,6 +1148,8 @@ class RattApp:
                 details.append(f"Cleared {cleared_count}")
             if pushed_count > 0:
                 details.append(f"Pushed {pushed_count}")
+            if file_push_errors:
+                details.append(f"Errors: {file_push_errors[0]}")
             self.show_notification(
                 f"Sync Complete! {', '.join(details)} with Phone ({paired_ip})."
             )
