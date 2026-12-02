@@ -359,26 +359,18 @@ class AndroidBridgePlatform(BasePlatform):
         return os.path.join(folder, "android_ime_slots.json")
 
     def _send_encrypted_over_lan(self, packet: dict, timeout: float = 0.08) -> bytes:
-        """Encrypt `packet` with AES-256-GCM (96-bit IV, 128-bit tag) and send over TCP 49210.
+        """Encrypt `packet` with AES-256-GCM (96-bit IV, 128-bit tag) and send over LAN.
 
-        Returns the exact wire bytes sent so QA tests (`SEC-001`) can audit zero cleartext.
+        For files, images, and diagrams, streams raw lossless bytes via `POST /sync_file`
+        with SHA-256 verification so .mp4/.png/.pdf/.docx arrive intact with zero deformation.
         """
         envelope = seal_android_packet(packet, self._session_key)
         wire_bytes = (json.dumps(envelope, separators=(",", ":")) + "\n").encode("utf-8")
         target_ip = get_paired_android_ip()
         delivered = False
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(max(timeout, 0.5))
-                s.connect((target_ip, ANDROID_BRIDGE_PORT))
-                s.sendall(wire_bytes)
-                delivered = True
-        except Exception:
-            pass
 
-        # Also push directly via HTTP POST to RattHttpSyncServer on Android (49210) or iOS (49211)
         if target_ip and target_ip not in ("127.0.0.1", "localhost"):
-            # Lossless Binary Streaming (/sync_file) for documents, media, diagrams, and images
+            # 1. Lossless Binary Streaming (/sync_file) for documents, media, diagrams, and images
             if packet.get("kind") in ("files", "image", "diagram") and packet.get("data_b64"):
                 try:
                     raw_file_bytes = base64.b64decode(packet["data_b64"].encode("ascii"))
@@ -399,6 +391,7 @@ class AndroidBridgePlatform(BasePlatform):
                 except Exception:
                     pass
 
+            # 2. HTTP JSON POST for text / links / clear commands
             if not delivered:
                 for target_port in (ANDROID_BRIDGE_PORT, 49211):
                     try:
@@ -414,8 +407,6 @@ class AndroidBridgePlatform(BasePlatform):
                             "timestamp": time.time(),
                             "nonce": secrets.token_hex(12),
                         }
-                        if "data_b64" in packet:
-                            http_payload["data_b64"] = packet["data_b64"]
                         if "mime" in packet:
                             http_payload["mime"] = packet["mime"]
                         if "file_name" in packet:
@@ -430,7 +421,7 @@ class AndroidBridgePlatform(BasePlatform):
                             },
                             method="POST"
                         )
-                        with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        with urllib.request.urlopen(req, timeout=2.5) as resp:
                             if resp.status == 200:
                                 delivered = True
                                 break

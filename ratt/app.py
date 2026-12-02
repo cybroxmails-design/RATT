@@ -1000,12 +1000,14 @@ class RattApp:
                 data = json.loads(raw_resp)
                 phone_slots = data.get("slots", {})
                 cleared_slots = [int(x) for x in data.get("cleared_slots", []) if str(x).isdigit()]
+                from ratt.clipboard_manager import SlotContentType
                 for s_num in cleared_slots:
                     cur_slot = self.clipboard_manager.get_slot(s_num)
                     if cur_slot and not cur_slot.is_empty:
+                        if cur_slot.content_type in (SlotContentType.FILES, SlotContentType.IMAGE, SlotContentType.DIAGRAM):
+                            continue
                         self.clipboard_manager.clear_slot(s_num)
                         cleared_count += 1
-                from ratt.clipboard_manager import SlotContentType
                 for slot_str, content in phone_slots.items():
                     try:
                         s_num = int(slot_str)
@@ -1037,12 +1039,14 @@ class RattApp:
                         data = json.loads(raw_resp)
                         phone_slots = data.get("slots", {})
                         cleared_slots = [int(x) for x in data.get("cleared_slots", []) if str(x).isdigit()]
+                        from ratt.clipboard_manager import SlotContentType
                         for s_num in cleared_slots:
                             cur_slot = self.clipboard_manager.get_slot(s_num)
                             if cur_slot and not cur_slot.is_empty:
+                                if cur_slot.content_type in (SlotContentType.FILES, SlotContentType.IMAGE, SlotContentType.DIAGRAM):
+                                    continue
                                 self.clipboard_manager.clear_slot(s_num)
                                 cleared_count += 1
-                        from ratt.clipboard_manager import SlotContentType
                         for slot_str, content in phone_slots.items():
                             try:
                                 s_num = int(slot_str)
@@ -1067,13 +1071,43 @@ class RattApp:
                 self._show_android_pair_dialog(initial_ip=gw_ip or paired_ip, err_msg=pull_err)
                 return
 
-        # 2. Push PC slots to Phone if phone slot is empty or different
+        # 2. Push PC slots to Phone (stream lossless binary for FILES/IMAGE/DIAGRAM, JSON for text)
         pc_slots = self.clipboard_manager.get_all_slots()
+        from ratt.clipboard_manager import SlotContentType
         pushed_count = 0
         for slot_num, slot_obj in pc_slots.items():
-            if slot_num in cleared_slots:
-                continue
             if slot_obj and not slot_obj.is_empty:
+                # Always stream raw binary files/media/images/diagrams directly via /sync_file
+                if slot_obj.content_type == SlotContentType.FILES and getattr(slot_obj, "files", None):
+                    first_file = slot_obj.files[0]
+                    if os.path.exists(first_file):
+                        try:
+                            import mimetypes
+                            with open(first_file, "rb") as fp:
+                                raw_bytes = fp.read()
+                            mime = mimetypes.guess_type(first_file)[0] or "application/octet-stream"
+                            ok_f, _ = android_bridge.stream_file_to_peer(
+                                paired_ip, slot_num, raw_bytes, os.path.basename(first_file), mime, "files", ports=(49210, 49211)
+                            )
+                            if ok_f:
+                                pushed_count += 1
+                                continue
+                        except Exception:
+                            pass
+                elif slot_obj.content_type in (SlotContentType.IMAGE, SlotContentType.DIAGRAM):
+                    bundle = slot_obj.get_bundle()
+                    fmts = bundle.get("formats", {})
+                    raw_img = fmts.get("PNG") or fmts.get("png") or fmts.get("image/svg+xml") or fmts.get("CF_DIB")
+                    if raw_img:
+                        is_svg = "image/svg+xml" in fmts
+                        fname = f"slot_{slot_num}_diagram.svg" if is_svg else f"slot_{slot_num}_image.png"
+                        mime = "image/svg+xml" if is_svg else "image/png"
+                        ok_i, _ = android_bridge.stream_file_to_peer(
+                            paired_ip, slot_num, raw_img, fname, mime, "diagram" if is_svg else "image", ports=(49210, 49211)
+                        )
+                        if ok_i:
+                            pushed_count += 1
+                            continue
                 slot_str = str(slot_num)
                 phone_content = phone_slots.get(slot_str, "")
                 pc_content = slot_obj.content or slot_obj.preview or ""

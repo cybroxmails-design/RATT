@@ -218,7 +218,8 @@ object RattHttpSyncServer {
         val kb = (contentLength / 1024L).coerceAtLeast(1L)
         val sizeLabel = if (kb >= 1024L) String.format("%.1f MB", kb / 1024.0) else "$kb KB"
         val label = "📎 $safeName ($sizeLabel, SHA-256 ✓)"
-        SlotRepository.put(slotId, label)
+        // Bypass Basic-tier text path check for verified incoming /sync_file binary streams
+        SlotRepository.putVerifiedFileSlot(slotId, label, destFile.absolutePath)
         FloatingAssistService.activeInstance?.updateSlotFromExternal(slotId, label)
         MainActivity.activeInstance?.onSlotUpdated(slotId, label)
 
@@ -237,7 +238,8 @@ object RattHttpSyncServer {
         for (i in 1..10) {
             val content = SlotRepository.getSlotContent(i)
             slotsObj.put(i.toString(), content)
-            if (content.isEmpty() || SlotRepository.clearedSlots.contains(i)) {
+            // Only report slots explicitly cleared by the user (NEVER empty untouched slots!)
+            if (SlotRepository.clearedSlots.contains(i)) {
                 clearedArr.put(i)
             }
         }

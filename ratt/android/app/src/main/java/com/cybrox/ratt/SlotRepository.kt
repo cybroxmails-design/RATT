@@ -233,6 +233,29 @@ object SlotRepository {
     }
 
     /**
+     * Store a verified lossless file/media slot received over `/sync_file` (SHA-256 verified).
+     */
+    fun putVerifiedFileSlot(slotId: Int, label: String, filePath: String) {
+        if (slotId !in 1..10) return
+        clear(slotId)
+        clearedSlots.remove(slotId)
+        slotFilePaths[slotId] = filePath
+        val rawBytes = label.toByteArray(Charsets.UTF_8)
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateHardwareKey())
+            val iv = cipher.iv
+            val cipherText = cipher.doFinal(rawBytes)
+            encryptedBuffers[slotId] = Pair(iv, cipherText)
+            liveSlots[slotId] = RattSlot(slotId, cipherText, iv, label)
+            persistEncryptedPrefs(slotId, iv, cipherText)
+        } finally {
+            Arrays.fill(rawBytes, 0.toByte())
+        }
+        notifyListeners()
+    }
+
+    /**
      * Store a slot payload encrypted with the hardware-backed Android Keystore AES-256-GCM key.
      * AND-03: Never keeps plaintext copies in rawRamMirrors or MainActivity.liveSlots.
      */
