@@ -891,7 +891,7 @@ class RattApp:
                 "android_port": 49210,
                 "token": android_bridge.get_pc_sync_token(),
             }, separators=(",", ":"))
-            qr_pil = render_qr_pil_image(qr_payload, box_size=5, border=3)
+            qr_pil = render_qr_pil_image(qr_payload, box_size=5, border=4)
             qr_photo = ImageTk.PhotoImage(qr_pil)
             qr_lbl = tk.Label(frame, image=qr_photo, bg="white", bd=2, relief="solid")
             qr_lbl.image = qr_photo

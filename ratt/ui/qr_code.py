@@ -182,10 +182,10 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
         set_func(6, i, dark)
         set_func(i, 6, dark)
 
-    # Alignment patterns
+    # Alignment patterns (skip only the 3 finder pattern corners, NOT timing patterns)
     for ar in align_centers:
         for ac in align_centers:
-            if is_func[ar][ac]:
+            if (ar <= 8 and ac <= 8) or (ar <= 8 and ac >= size - 9) or (ar >= size - 9 and ac <= 8):
                 continue
             for dr in range(-2, 3):
                 for dc in range(-2, 3):
@@ -235,31 +235,86 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
         upward = not upward
         col -= 2
 
-    # Apply mask 0 ((r + c) % 2 == 0) and write format info
-    mask_id = 0
-    for r in range(size):
+    # Evaluate all 8 ISO/IEC 18004 masks and pick the one with lowest visual penalty
+    mask_fns = [
+        lambda r, c: (r + c) % 2 == 0,
+        lambda r, c: r % 2 == 0,
+        lambda r, c: c % 3 == 0,
+        lambda r, c: (r + c) % 3 == 0,
+        lambda r, c: ((r // 2) + (c // 3)) % 2 == 0,
+        lambda r, c: ((r * c) % 2) + ((r * c) % 3) == 0,
+        lambda r, c: (((r * c) % 2) + ((r * c) % 3)) % 2 == 0,
+        lambda r, c: (((r + c) % 2) + ((r * c) % 3)) % 2 == 0,
+    ]
+
+    def _apply_mask_and_fmt(mid: int) -> List[List[bool]]:
+        fn = mask_fns[mid]
+        m = [row[:] for row in modules]
+        for r in range(size):
+            for c in range(size):
+                if not is_func[r][c] and fn(r, c):
+                    m[r][c] = not m[r][c]
+        fmt = _FORMAT_INFO_L[mid]
+        for i in range(6):
+            bit = bool((fmt >> (14 - i)) & 1)
+            m[8][i] = bit
+            m[size - 1 - i][8] = bit
+        m[8][7] = bool((fmt >> 8) & 1)
+        m[size - 7][8] = bool((fmt >> 8) & 1)
+        m[8][8] = bool((fmt >> 7) & 1)
+        m[8][size - 8] = bool((fmt >> 7) & 1)
+        m[7][8] = bool((fmt >> 6) & 1)
+        m[8][size - 7] = bool((fmt >> 6) & 1)
+        for i in range(6):
+            bit = bool((fmt >> (5 - i)) & 1)
+            m[5 - i][8] = bit
+            m[8][size - 6 + i] = bit
+        return m
+
+    def _penalty(m: List[List[bool]]) -> int:
+        score = 0
+        for r in range(size):
+            run_c = 1
+            for c in range(1, size):
+                if m[r][c] == m[r][c - 1]:
+                    run_c += 1
+                else:
+                    if run_c >= 5:
+                        score += 3 + (run_c - 5)
+                    run_c = 1
+            if run_c >= 5:
+                score += 3 + (run_c - 5)
         for c in range(size):
-            if not is_func[r][c] and ((r + c) % 2 == 0):
-                modules[r][c] = not modules[r][c]
+            run_r = 1
+            for r in range(1, size):
+                if m[r][c] == m[r - 1][c]:
+                    run_r += 1
+                else:
+                    if run_r >= 5:
+                        score += 3 + (run_r - 5)
+                    run_r = 1
+            if run_r >= 5:
+                score += 3 + (run_r - 5)
+        for r in range(size - 1):
+            for c in range(size - 1):
+                v = m[r][c]
+                if v == m[r][c + 1] == m[r + 1][c] == m[r + 1][c + 1]:
+                    score += 3
+        dark_cnt = sum(1 for r in range(size) for c in range(size) if m[r][c])
+        pct = (dark_cnt * 100) // (size * size)
+        score += (abs(pct - 50) // 5) * 10
+        return score
 
-    fmt = _FORMAT_INFO_L[mask_id]
-    # Horizontal/vertical around top-left finder
-    for i in range(6):
-        bit = bool((fmt >> (14 - i)) & 1)
-        modules[8][i] = bit
-        modules[size - 1 - i][8] = bit
-    modules[8][7] = bool((fmt >> 8) & 1)
-    modules[size - 7][8] = bool((fmt >> 8) & 1)
-    modules[8][8] = bool((fmt >> 7) & 1)
-    modules[8][size - 8] = bool((fmt >> 7) & 1)
-    modules[7][8] = bool((fmt >> 6) & 1)
-    modules[8][size - 7] = bool((fmt >> 6) & 1)
-    for i in range(6):
-        bit = bool((fmt >> (5 - i)) & 1)
-        modules[5 - i][8] = bit
-        modules[8][size - 6 + i] = bit
+    best_mat = None
+    best_score = 10**9
+    for mid in range(8):
+        cand = _apply_mask_and_fmt(mid)
+        sc = _penalty(cand)
+        if sc < best_score:
+            best_score = sc
+            best_mat = cand
 
-    return modules
+    return best_mat
 
 
 def render_qr_pil_image(text: str, box_size: int = 6, border: int = 4) -> Image.Image:
