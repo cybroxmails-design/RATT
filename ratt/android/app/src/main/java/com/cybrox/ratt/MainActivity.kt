@@ -961,7 +961,7 @@ class MainActivity : Activity() {
 
         AlertDialog.Builder(this)
             .setTitle("🔗 Pair & Sync with PC or iPhone (iOS)")
-            .setMessage("Enter the IP address shown on your PC or iPhone RATT screen.\n(Leave PIN blank when pairing directly with iPhone)")
+            .setMessage("Enter the IP address shown on your PC or iPhone RATT screen.\n(Leave PIN blank for iPhone • Phone PIN: $phonePin)")
             .setView(container)
             .setPositiveButton("Pair & Sync") { _, _ ->
                 val enteredIp = inputIp.text.toString().trim()
@@ -1291,6 +1291,7 @@ class MainActivity : Activity() {
             .show()
     }
 
+    @Suppress("DEPRECATION")
     private fun launchQrScanner() {
         try {
             val integrator = com.google.zxing.integration.android.IntentIntegrator(this)

@@ -87,6 +87,7 @@ object SlotRepository {
         return this
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun saveSlot(
         slotId: Int,
         content: String,
@@ -107,6 +108,7 @@ object SlotRepository {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun saveSlotFileDirect(
         slotId: Int,
         fileName: String,
@@ -115,6 +117,9 @@ object SlotRepository {
         mime: String? = null,
         kind: String = "files"
     ) {
+        if (mediaFilePath.isNotEmpty()) {
+            slotFilePaths[slotId] = mediaFilePath
+        }
         if (fileName.isNotEmpty()) {
             put(slotId, fileName)
         }
