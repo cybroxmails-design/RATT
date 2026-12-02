@@ -60,6 +60,9 @@ public struct ContentView: View {
     @State private var showHelpSheet: Bool = false
     @State private var showMyQRSheet: Bool = false
     @State private var showQRScannerSheet: Bool = false
+    @State private var showFilePickerSheet: Bool = false
+    @State private var shareFileURL: URL? = nil
+    @State private var showShareFileSheet: Bool = false
     @State private var showPairDialog: Bool = false
     @State private var pairIpDraft: String = ""
     @State private var androidIpDraft: String = ""
@@ -319,6 +322,22 @@ public struct ContentView: View {
                                     .background(Color(hex: "#39FF14"))
                                     .cornerRadius(6)
                                 }
+                            }
+
+                            Button(action: {
+                                dismissKeyboard()
+                                showFilePickerSheet = true
+                            }) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "paperclip")
+                                    Text("📎 Send Lossless File / Audio / Video / PDF / Diagram")
+                                }
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                                .background(Color(hex: "#7C3AED"))
+                                .cornerRadius(6)
                             }
 
                             if showInlineSaveSlotsInput {
@@ -849,6 +868,24 @@ public struct ContentView: View {
                     }
                 )
             }
+            // ================= LOSSLESS FILE / MEDIA PICKER SHEET =================
+            .sheet(isPresented: $showFilePickerSheet) {
+                DocumentFilePicker(
+                    onPicked: { url in
+                        showFilePickerSheet = false
+                        sendPickedFileLosslessly(url: url)
+                    },
+                    onCancel: {
+                        showFilePickerSheet = false
+                    }
+                )
+            }
+            // ================= SHARE / OPEN LOSSLESS FILE SHEET =================
+            .sheet(isPresented: $showShareFileSheet) {
+                if let url = shareFileURL {
+                    FileShareSheet(fileURL: url)
+                }
+            }
             .alert("⭐ RATT Subscription & Licensing", isPresented: $showUpgradeAlert) {
                 Button("Basic (Free) - 10 Slots (Text/Links/Images/SVG)") {
                     userTier = .basic
@@ -914,6 +951,21 @@ public struct ContentView: View {
             }
 
             if hasData {
+                if let fUrl = dataManager.slotFileURL(id: slotId) {
+                    Button(action: {
+                        shareFileURL = fUrl
+                        showShareFileSheet = true
+                    }) {
+                        Text("Open")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .frame(height: 30)
+                            .background(Color(hex: "#7C3AED"))
+                            .cornerRadius(4)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
                 Button(action: {
                     copySlotToIphoneClipboard(slotId: slotId, alsoInsertInInputBox: true)
                 }) {
@@ -967,6 +1019,25 @@ public struct ContentView: View {
     private func setStatus(_ msg: String, ok: Bool) {
         statusMessage = msg
         statusIsSuccess = ok
+    }
+
+    private func sendPickedFileLosslessly(url: URL) {
+        let targetSlot = (1...10).first(where: { slotPreviews[$0] == nil }) ?? 1
+        guard let targetIp = allPairedIps.first else {
+            let localDest = dataManager.rattFilesDirectory().appendingPathComponent("slot_\(targetSlot)_\(url.lastPathComponent)")
+            try? FileManager.default.removeItem(at: localDest)
+            try? FileManager.default.copyItem(at: url, to: localDest)
+            UserDefaults.standard.set(localDest.path, forKey: "slot_filepath_\(targetSlot)")
+            _ = dataManager.saveSlot(id: targetSlot, content: "📎 \(url.lastPathComponent) (Saved Locally)", kind: "files", fileName: url.lastPathComponent)
+            refreshSlots()
+            setStatus("📎 Saved \(url.lastPathComponent) in Slot #\(targetSlot). Pair with PC or Android to sync!", ok: true)
+            return
+        }
+        setStatus("📤 Streaming lossless \(url.lastPathComponent) to \(targetIp)...", ok: true)
+        dataManager.streamFileToPeer(targetIp: targetIp, slotId: targetSlot, fileURL: url) { ok, msg in
+            self.refreshSlots()
+            self.setStatus(msg, ok: ok)
+        }
     }
 
     private func handleScannedQRCode(_ rawCode: String) {

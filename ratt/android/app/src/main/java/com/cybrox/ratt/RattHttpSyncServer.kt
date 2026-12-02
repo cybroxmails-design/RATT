@@ -20,6 +20,7 @@ object RattHttpSyncServer {
     const val PORT = 49210
     const val IOS_PORT = 49211
     private const val MAX_BODY_BYTES = 65_536
+    private const val MAX_FILE_BYTES = 100L * 1024L * 1024L // 100 MB lossless file/media stream
 
     @Volatile
     private var isRunning = false
@@ -101,9 +102,9 @@ object RattHttpSyncServer {
     }
 
     /**
-     * Reads raw HTTP request bytes up to `\r\n\r\n` and then reads exact `Content-Length` bytes.
+     * Reads only the HTTP header block up to `\r\n\r\n` so large `/sync_file` uploads can stream straight to disk.
      */
-    private fun readHttpPacket(input: InputStream): Pair<String, ByteArray>? {
+    private fun readHttpHeaders(input: InputStream): String? {
         val headerBuf = ByteArrayOutputStream()
         var state = 0
         while (headerBuf.size() < 16384) {
@@ -122,30 +123,112 @@ object RattHttpSyncServer {
         }
         val headerBytes = headerBuf.toByteArray()
         if (headerBytes.isEmpty()) return null
-        val headerStr = String(headerBytes, Charsets.UTF_8)
+        return String(headerBytes, Charsets.UTF_8)
+    }
 
-        var contentLength = 0
-        for (line in headerStr.split("\r\n").drop(1)) {
-            val colon = line.indexOf(':')
-            if (colon > 0) {
-                val k = line.substring(0, colon).trim().lowercase()
-                val v = line.substring(colon + 1).trim()
-                if (k == "content-length") {
-                    contentLength = v.toIntOrNull() ?: 0
-                }
-            }
-        }
-        if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
-            return Pair(headerStr, ByteArray(0))
-        }
-        val bodyBytes = ByteArray(contentLength)
+    private fun readExactBytes(input: InputStream, length: Int): ByteArray {
+        val safeLen = length.coerceIn(0, MAX_BODY_BYTES)
+        val bodyBytes = ByteArray(safeLen)
         var offset = 0
-        while (offset < contentLength) {
-            val count = input.read(bodyBytes, offset, contentLength - offset)
+        while (offset < safeLen) {
+            val count = input.read(bodyBytes, offset, safeLen - offset)
             if (count <= 0) break
             offset += count
         }
-        return Pair(headerStr, if (offset == contentLength) bodyBytes else bodyBytes.copyOf(offset))
+        return if (offset == safeLen) bodyBytes else bodyBytes.copyOf(offset)
+    }
+
+    private fun isSafeFileName(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty() || clean.contains("..") || clean.contains("/") || clean.contains("\\")) return false
+        val blocked = setOf(
+            ".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf",
+            ".hta", ".scr", ".pif", ".com", ".msi", ".msp", ".lnk", ".url", ".apk", ".dex"
+        )
+        val lower = clean.lowercase()
+        return blocked.none { lower.endsWith(it) }
+    }
+
+    private fun exportToPublicDownloads(appContext: Context, srcFile: java.io.File, fileName: String, mimeType: String) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, mimeType.ifEmpty { "application/octet-stream" })
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/RATT")
+                }
+                val uri = appContext.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        srcFile.inputStream().use { inp -> inp.copyTo(out) }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun handleStreamingFileUpload(
+        client: Socket,
+        input: InputStream,
+        headers: Map<String, String>,
+        appContext: Context
+    ) {
+        val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+        if (contentLength <= 0L || contentLength > MAX_FILE_BYTES) {
+            writeHttpResponse(client.getOutputStream(), "413 Payload Too Large", "{\"status\":\"error\",\"error\":\"cap\"}")
+            return
+        }
+        val slotId = (headers["x-slot-id"]?.toIntOrNull() ?: 1).coerceIn(1, 10)
+        val rawName = try {
+            java.net.URLDecoder.decode(headers["x-file-name"] ?: "file.bin", "UTF-8")
+        } catch (_: Exception) {
+            headers["x-file-name"] ?: "file.bin"
+        }
+        val safeName = java.io.File(rawName).name
+        if (!isSafeFileName(safeName)) {
+            writeHttpResponse(client.getOutputStream(), "403 Forbidden", "{\"status\":\"error\",\"error\":\"blocked\"}")
+            return
+        }
+        val mime = headers["x-mime-type"] ?: "application/octet-stream"
+        val expectedSha = (headers["x-sha256"] ?: "").trim().lowercase()
+
+        val dir = java.io.File(appContext.filesDir, "ratt_files").apply { mkdirs() }
+        val destFile = java.io.File(dir, "slot_${slotId}_$safeName")
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        var remaining = contentLength
+        val buf = ByteArray(65536)
+        destFile.outputStream().use { out ->
+            while (remaining > 0L) {
+                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                val n = input.read(buf, 0, toRead)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                digest.update(buf, 0, n)
+                remaining -= n
+            }
+        }
+        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+        if (expectedSha.isNotEmpty() && actualSha != expectedSha) {
+            destFile.delete()
+            writeHttpResponse(client.getOutputStream(), "422 Unprocessable Entity", "{\"status\":\"error\",\"error\":\"sha256\"}")
+            return
+        }
+        exportToPublicDownloads(appContext, destFile, safeName, mime)
+        SlotRepository.slotFilePaths[slotId] = destFile.absolutePath
+        val kb = (contentLength / 1024L).coerceAtLeast(1L)
+        val sizeLabel = if (kb >= 1024L) String.format("%.1f MB", kb / 1024.0) else "$kb KB"
+        val label = "📎 $safeName ($sizeLabel, SHA-256 ✓)"
+        SlotRepository.put(slotId, label)
+        FloatingAssistService.activeInstance?.updateSlotFromExternal(slotId, label)
+        MainActivity.activeInstance?.onSlotUpdated(slotId, label)
+
+        val resp = JSONObject().apply {
+            put("status", "ok")
+            put("file_name", safeName)
+            put("bytes", contentLength)
+            put("sha256", actualSha)
+        }
+        writeHttpResponse(client.getOutputStream(), "200 OK", resp.toString())
     }
 
     private fun buildAllSlotsJson(): JSONObject {
@@ -168,20 +251,18 @@ object RattHttpSyncServer {
     private fun handleClient(client: Socket, appContext: Context) {
         thread(isDaemon = true) {
             try {
-                client.soTimeout = 3500
+                client.soTimeout = 20000
                 val peerIp = client.inetAddress.hostAddress
                 if (!isTrustedPrivateLanIp(peerIp)) {
                     client.close()
                     return@thread
                 }
 
-                val packet = readHttpPacket(client.getInputStream()) ?: run {
+                val input = client.getInputStream()
+                val headerStr = readHttpHeaders(input) ?: run {
                     client.close()
                     return@thread
                 }
-                val headerStr = packet.first
-                val bodyBytes = packet.second
-                val body = String(bodyBytes, Charsets.UTF_8)
 
                 val lines = headerStr.split("\r\n")
                 val firstLine = lines.firstOrNull() ?: ""
@@ -207,6 +288,17 @@ object RattHttpSyncServer {
                 if (suppliedToken.length >= 16) {
                     SlotRepository.setSyncToken(appContext, suppliedToken)
                 }
+
+                // 0. Lossless Raw Binary File / Audio / Video / Document / Diagram Stream (`POST /sync_file`)
+                if (httpMethod == "POST" && requestPath.startsWith("/sync_file")) {
+                    handleStreamingFileUpload(client, input, headers, appContext)
+                    client.close()
+                    return@thread
+                }
+
+                val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                val bodyBytes = if (contentLength > 0) readExactBytes(input, contentLength) else ByteArray(0)
+                val body = String(bodyBytes, Charsets.UTF_8)
 
                 // 1. Pairing Handshake (/pair) from iPhone (iOS) or Windows/macOS PC
                 if (requestPath.startsWith("/pair")) {

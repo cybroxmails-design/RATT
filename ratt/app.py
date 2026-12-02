@@ -1167,8 +1167,40 @@ class RattApp:
             return
 
         pc_slots = self.clipboard_manager.get_all_slots()
+        from ratt.clipboard_manager import SlotContentType
         for slot_num, slot_obj in pc_slots.items():
             if 1 <= slot_num <= 10 and slot_obj and not slot_obj.is_empty:
+                # Lossless binary streaming for documents, media, diagrams, and images
+                if slot_obj.content_type == SlotContentType.FILES and getattr(slot_obj, "files", None):
+                    first_file = slot_obj.files[0]
+                    if os.path.exists(first_file):
+                        try:
+                            import mimetypes
+                            with open(first_file, "rb") as fp:
+                                raw_bytes = fp.read()
+                            mime = mimetypes.guess_type(first_file)[0] or "application/octet-stream"
+                            ok_f, _ = android_bridge.stream_file_to_peer(
+                                paired_ip, slot_num, raw_bytes, os.path.basename(first_file), mime, "files", ports=(49211, 49210)
+                            )
+                            if ok_f:
+                                pushed_count += 1
+                                continue
+                        except Exception:
+                            pass
+                elif slot_obj.content_type in (SlotContentType.IMAGE, SlotContentType.DIAGRAM):
+                    bundle = slot_obj.get_bundle()
+                    fmts = bundle.get("formats", {})
+                    raw_img = fmts.get("PNG") or fmts.get("png") or fmts.get("image/svg+xml") or fmts.get("CF_DIB")
+                    if raw_img:
+                        is_svg = "image/svg+xml" in fmts
+                        fname = f"slot_{slot_num}_diagram.svg" if is_svg else f"slot_{slot_num}_image.png"
+                        mime = "image/svg+xml" if is_svg else "image/png"
+                        ok_i, _ = android_bridge.stream_file_to_peer(
+                            paired_ip, slot_num, raw_img, fname, mime, "diagram" if is_svg else "image", ports=(49211, 49210)
+                        )
+                        if ok_i:
+                            pushed_count += 1
+                            continue
                 pc_content = slot_obj.content or slot_obj.preview or ""
                 if pc_content and phone_slots.get(str(slot_num), "") != pc_content:
                     try:

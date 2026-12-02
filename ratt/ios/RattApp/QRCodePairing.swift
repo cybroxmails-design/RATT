@@ -6,6 +6,7 @@ import UIKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import AVFoundation
+import UniformTypeIdentifiers
 
 public enum RattQRCodeHelper {
     /// Generates a crisp UIImage QR code from a JSON pairing string.
@@ -194,4 +195,62 @@ public final class QRScannerViewController: UIViewController, AVCaptureMetadataO
         captureSession?.stopRunning()
         onCodeScanned?(code)
     }
+}
+
+/// SwiftUI wrapper for picking any document, audio, video, image, or diagram file losslessly.
+public struct DocumentFilePicker: UIViewControllerRepresentable {
+    public var onPicked: (URL) -> Void
+    public var onCancel: () -> Void
+
+    public init(onPicked: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        self.onPicked = onPicked
+        self.onCancel = onCancel
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(onPicked: onPicked, onCancel: onCancel)
+    }
+
+    public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    public final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPicked: (URL) -> Void
+        let onCancel: () -> Void
+        init(onPicked: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPicked = onPicked
+            self.onCancel = onCancel
+        }
+        public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let first = urls.first {
+                onPicked(first)
+            } else {
+                onCancel()
+            }
+        }
+        public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
+}
+
+/// Native iOS Share / Save to Files / Photos Sheet for lossless synced documents & media.
+public struct FileShareSheet: UIViewControllerRepresentable {
+    public let fileURL: URL
+
+    public init(fileURL: URL) {
+        self.fileURL = fileURL
+    }
+
+    public func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+    }
+
+    public func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

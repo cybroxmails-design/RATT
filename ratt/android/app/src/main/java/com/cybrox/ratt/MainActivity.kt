@@ -532,7 +532,7 @@ class MainActivity : Activity() {
             background = createRounded(Color.parseColor("#00BFFF"), radiusDp = 6f)
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply {
                 topMargin = dp(8)
-                bottomMargin = dp(10)
+                bottomMargin = dp(8)
             }
             layoutParams = lp
             setOnClickListener {
@@ -540,6 +540,27 @@ class MainActivity : Activity() {
             }
         }
         saverCard.addView(quickClipBtn)
+
+        val sendFileBtn = Button(this).apply {
+            text = "📎 Send Lossless File / Audio / Video / PDF / Diagram"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = createRounded(Color.parseColor("#7C3AED"), radiusDp = 6f)
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply {
+                bottomMargin = dp(10)
+            }
+            layoutParams = lp
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, 9421)
+            }
+        }
+        saverCard.addView(sendFileBtn)
 
         val directInput = EditText(this).apply {
             hint = "Or type / paste text here directly..."
@@ -1326,6 +1347,13 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 9421 && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null) {
+                streamPickedFileLosslessly(uri)
+            }
+            return
+        }
         val result = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
         if (result != null) {
             val raw = result.contents?.trim()
@@ -1335,6 +1363,78 @@ class MainActivity : Activity() {
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun streamPickedFileLosslessly(uri: Uri) {
+        thread(isDaemon = true) {
+            try {
+                var fileName = "file.bin"
+                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (cursor.moveToFirst() && nameIdx >= 0) {
+                        fileName = cursor.getString(nameIdx) ?: fileName
+                    }
+                }
+                val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+                val fileBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@thread
+                if (fileBytes.size > 100 * 1024 * 1024) {
+                    runOnUiThread { Toast.makeText(this, "File exceeds 100 MB limit.", Toast.LENGTH_LONG).show() }
+                    return@thread
+                }
+                val shaHex = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(fileBytes)
+                    .joinToString("") { "%02x".format(it) }
+                val targetSlot = (1..10).firstOrNull { SlotRepository.getSlotContent(it).isEmpty() } ?: 1
+                val kb = (fileBytes.size / 1024).coerceAtLeast(1)
+                val sizeLabel = if (kb >= 1024) String.format("%.1f MB", kb / 1024.0) else "$kb KB"
+                val label = "📎 $fileName ($sizeLabel, SHA-256 ✓)"
+                SlotRepository.put(targetSlot, label)
+                onSlotUpdated(targetSlot, label)
+
+                val prefs = getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
+                val hosts = linkedSetOf<String>()
+                prefs.getString("paired_pc_ip", null)?.let { if (it.isNotEmpty() && it != "Not Paired Yet") hosts.add(it) }
+                prefs.getString("last_ios_ip", null)?.let { if (it.isNotEmpty() && it != "Not Paired Yet") hosts.add(it) }
+                val token = SlotRepository.getOrCreateSyncToken(this)
+                val encodedName = java.net.URLEncoder.encode(fileName, "UTF-8")
+                var sentAny = false
+                for (host in hosts) {
+                    for (port in listOf(49211, 49210)) {
+                        try {
+                            val url = URL("http://$host:$port/sync_file")
+                            val conn = url.openConnection() as HttpURLConnection
+                            conn.requestMethod = "POST"
+                            conn.doOutput = true
+                            conn.connectTimeout = 5000
+                            conn.readTimeout = 25000
+                            conn.setFixedLengthStreamingMode(fileBytes.size)
+                            conn.setRequestProperty("Content-Type", "application/octet-stream")
+                            conn.setRequestProperty("X-RATT-Token", token)
+                            conn.setRequestProperty("X-Slot-Id", targetSlot.toString())
+                            conn.setRequestProperty("X-File-Name", encodedName)
+                            conn.setRequestProperty("X-Mime-Type", mime)
+                            conn.setRequestProperty("X-File-Kind", "files")
+                            conn.setRequestProperty("X-SHA256", shaHex)
+                            conn.outputStream.use { it.write(fileBytes); it.flush() }
+                            if (conn.responseCode in 200..299) {
+                                sentAny = true
+                                break
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+                runOnUiThread {
+                    val msg = if (sentAny) {
+                        "✅ Sent lossless $fileName ($sizeLabel, SHA-256 ✓)!"
+                    } else {
+                        "📎 Saved $fileName in Slot #$targetSlot (pair with PC/iPhone to sync)."
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, "File send error: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+        }
     }
 
     private fun handleScannedQrCode(raw: String) {

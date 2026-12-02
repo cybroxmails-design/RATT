@@ -378,42 +378,64 @@ class AndroidBridgePlatform(BasePlatform):
 
         # Also push directly via HTTP POST to RattHttpSyncServer on Android (49210) or iOS (49211)
         if target_ip and target_ip not in ("127.0.0.1", "localhost"):
-            for target_port in (ANDROID_BRIDGE_PORT, 49211):
+            # Lossless Binary Streaming (/sync_file) for documents, media, diagrams, and images
+            if packet.get("kind") in ("files", "image", "diagram") and packet.get("data_b64"):
                 try:
-                    import urllib.request
-                    http_url = f"http://{target_ip}:{target_port}/sync_slot"
-                    http_payload = {
-                        "action": "SYNC_TO_PHONE",
-                        "slot_id": packet.get("slot", 1),
-                        "slot": packet.get("slot", 1),
-                        "content": packet.get("text") or packet.get("last_clip") or "",
-                        "text": packet.get("text") or packet.get("last_clip") or "",
-                        "kind": packet.get("kind", "text"),
-                        "timestamp": time.time(),
-                        "nonce": secrets.token_hex(12),
-                    }
-                    if "data_b64" in packet:
-                        http_payload["data_b64"] = packet["data_b64"]
-                    if "mime" in packet:
-                        http_payload["mime"] = packet["mime"]
-                    if "file_name" in packet:
-                        http_payload["file_name"] = packet["file_name"]
-                    req = urllib.request.Request(
-                        http_url,
-                        data=json.dumps(http_payload).encode("utf-8"),
-                        headers={
-                            "Content-Type": "application/json",
-                            "User-Agent": "RATT-PC",
-                            "X-RATT-Token": get_pc_sync_token(),
-                        },
-                        method="POST"
+                    raw_file_bytes = base64.b64decode(packet["data_b64"].encode("ascii"))
+                    fname = packet.get("file_name") or (
+                        "diagram.svg" if packet.get("kind") == "diagram" else "image.png"
                     )
-                    with urllib.request.urlopen(req, timeout=2.0) as resp:
-                        if resp.status == 200:
-                            delivered = True
-                            break
+                    mime = packet.get("mime") or "application/octet-stream"
+                    ok_s, _ = stream_file_to_peer(
+                        target_ip=target_ip,
+                        slot_num=int(packet.get("slot", 1)),
+                        file_bytes=raw_file_bytes,
+                        file_name=fname,
+                        mime_type=mime,
+                        kind=packet.get("kind", "files"),
+                    )
+                    if ok_s:
+                        delivered = True
                 except Exception:
                     pass
+
+            if not delivered:
+                for target_port in (ANDROID_BRIDGE_PORT, 49211):
+                    try:
+                        import urllib.request
+                        http_url = f"http://{target_ip}:{target_port}/sync_slot"
+                        http_payload = {
+                            "action": "SYNC_TO_PHONE",
+                            "slot_id": packet.get("slot", 1),
+                            "slot": packet.get("slot", 1),
+                            "content": packet.get("text") or packet.get("last_clip") or "",
+                            "text": packet.get("text") or packet.get("last_clip") or "",
+                            "kind": packet.get("kind", "text"),
+                            "timestamp": time.time(),
+                            "nonce": secrets.token_hex(12),
+                        }
+                        if "data_b64" in packet:
+                            http_payload["data_b64"] = packet["data_b64"]
+                        if "mime" in packet:
+                            http_payload["mime"] = packet["mime"]
+                        if "file_name" in packet:
+                            http_payload["file_name"] = packet["file_name"]
+                        req = urllib.request.Request(
+                            http_url,
+                            data=json.dumps(http_payload).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "User-Agent": "RATT-PC",
+                                "X-RATT-Token": get_pc_sync_token(),
+                            },
+                            method="POST"
+                        )
+                        with urllib.request.urlopen(req, timeout=2.0) as resp:
+                            if resp.status == 200:
+                                delivered = True
+                                break
+                    except Exception:
+                        pass
 
         # Method 3 Fallback: If local LAN delivery failed (e.g. Phone is across countries or on cellular)
         if not delivered:
@@ -489,7 +511,7 @@ class AndroidBridgePlatform(BasePlatform):
                 first_file = safe_files[0]
                 if os.path.exists(first_file):
                     sz = os.path.getsize(first_file)
-                    if sz <= 25 * 1024 * 1024:
+                    if sz <= MAX_SYNC_FILE_BYTES:
                         try:
                             with open(first_file, "rb") as f:
                                 file_bytes = f.read()
@@ -702,9 +724,62 @@ class AndroidBridgePlatform(BasePlatform):
 # ---- PC Background Sync Receiver (Port 49210: Android -> PC) ------------------
 
 _pc_receiver_running = False
-MAX_SYNC_BODY_BYTES = 35 * 1024 * 1024   # Hard cap for Base64-encoded 25 MB payload
-MAX_SYNC_FILE_BYTES = 25 * 1024 * 1024   # 25 MB decoded file cap
+MAX_SYNC_BODY_BYTES = 105 * 1024 * 1024   # Supports up to 100 MB lossless binary streams
+MAX_SYNC_FILE_BYTES = 100 * 1024 * 1024   # 100 MB lossless file/media cap (zero recompression)
 _PAIR_PIN_TTL_SECONDS = 300.0            # 5-minute pairing window
+
+
+def stream_file_to_peer(
+    target_ip: str,
+    slot_num: int,
+    file_bytes: bytes,
+    file_name: str,
+    mime_type: str = "application/octet-stream",
+    kind: str = "files",
+    ports: Tuple[int, ...] = (ANDROID_BRIDGE_PORT, 49211),
+) -> Tuple[bool, str]:
+    """Stream raw binary file/media/diagram bytes losslessly to Android, iOS, or macOS with SHA-256 verification."""
+    import urllib.parse
+    import urllib.request
+
+    if not target_ip or target_ip in ("127.0.0.1", "localhost"):
+        return False, "No paired device IP."
+    if not file_bytes:
+        return False, "Empty file."
+    if len(file_bytes) > MAX_SYNC_FILE_BYTES:
+        return False, f"File exceeds {MAX_SYNC_FILE_BYTES // (1024 * 1024)} MB limit."
+
+    safe_name = os.path.basename(file_name or "file.bin")
+    sha256_hex = hashlib.sha256(file_bytes).hexdigest()
+    encoded_name = urllib.parse.quote(safe_name)
+    token = get_pc_sync_token()
+    last_err = ""
+
+    for port in ports:
+        try:
+            url = f"http://{target_ip}:{port}/sync_file"
+            req = urllib.request.Request(
+                url,
+                data=file_bytes,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(len(file_bytes)),
+                    "User-Agent": "RATT-PC",
+                    "X-RATT-Token": token,
+                    "X-Slot-Id": str(int(slot_num)),
+                    "X-File-Name": encoded_name,
+                    "X-Mime-Type": mime_type or "application/octet-stream",
+                    "X-File-Kind": kind or "files",
+                    "X-SHA256": sha256_hex,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20.0) as resp:
+                if 200 <= resp.status < 300:
+                    return True, f"Sent lossless {safe_name} ({len(file_bytes):,} bytes, SHA-256 verified)"
+        except Exception as exc:
+            last_err = str(exc)
+    return False, last_err or "Could not reach peer for /sync_file"
 _PAIR_PIN_MAX_FAILURES = 5
 _PC_SYNC_TOKEN: Optional[str] = None
 _ACTIVE_PAIR_PIN: Optional[str] = None
@@ -899,15 +974,15 @@ def _send_sync_http(client, status: str, obj: dict):
 
 
 def _handle_pc_sync_client(client, addr, clipboard_manager):
-    """Handle one inbound Android->PC sync connection with strict auth, size & file validation."""
+    """Handle one inbound Android/iOS->PC sync connection (JSON or lossless binary /sync_file)."""
     try:
         peer_ip = addr[0] if addr else ""
-        # WIN-01: Never auto-overwrite paired_android_ip from untrusted connections
-        client.settimeout(3.0)
+        client.settimeout(15.0)
         raw = b""
         headers_map = {}
         request_path = ""
-        body = ""
+        body_part = b""
+        content_len = 0
         while len(raw) < 65536:
             try:
                 chunk = client.recv(4096)
@@ -918,7 +993,6 @@ def _handle_pc_sync_client(client, addr, clipboard_manager):
                     headers_part, body_part = raw.split(b"\r\n\r\n", 1)
                     request_line = headers_part.split(b"\r\n")[0].decode("latin-1", errors="ignore")
                     request_path = request_line.split(" ")[1] if len(request_line.split(" ")) > 1 else ""
-                    content_len = 0
                     for line in headers_part.split(b"\r\n")[1:]:
                         if b":" in line:
                             k, v = line.split(b":", 1)
@@ -932,25 +1006,102 @@ def _handle_pc_sync_client(client, addr, clipboard_manager):
                     if content_len < 0 or content_len > MAX_SYNC_BODY_BYTES:
                         _send_sync_http(client, "413 Payload Too Large", {"status": "error", "error": "Payload exceeds maximum allowed size"})
                         return
-                    while len(body_part) < content_len:
-                        remaining = content_len - len(body_part)
-                        more = client.recv(min(16384, remaining))
-                        if not more:
-                            break
-                        body_part += more
-                        if len(body_part) > MAX_SYNC_BODY_BYTES:
-                            _send_sync_http(client, "413 Payload Too Large", {"status": "error", "error": "Payload exceeds maximum allowed size"})
-                            return
-                    body = body_part[:content_len].decode("utf-8", errors="ignore") if content_len else body_part.decode("utf-8", errors="ignore")
                     break
                 elif not raw.startswith(b"POST ") and not raw.startswith(b"GET "):
-                    body = raw.decode("utf-8", errors="ignore")
+                    body_part = raw
                     break
             except Exception:
                 break
         else:
             _send_sync_http(client, "431 Request Header Fields Too Large", {"status": "error", "error": "Headers too large"})
             return
+
+        # 1. Lossless Raw Binary File / Media / Diagram Stream (`POST /sync_file`)
+        if request_path.startswith("/sync_file"):
+            import urllib.parse
+            if not _verify_sync_request_auth(headers_map, {}, peer_ip):
+                _send_sync_http(client, "401 Unauthorized", {"status": "error", "error": "Authentication required"})
+                return
+            raw_fname = urllib.parse.unquote(headers_map.get("x-file-name", "")).strip()
+            fname = os.path.basename(raw_fname)
+            if not _is_safe_inbound_filename(fname):
+                _send_sync_http(client, "403 Forbidden", {"status": "error", "error": "Blocked file type or unsafe filename"})
+                return
+            try:
+                slot_id = max(1, min(10, int(headers_map.get("x-slot-id", "1"))))
+            except Exception:
+                slot_id = 1
+            expected_sha = headers_map.get("x-sha256", "").strip().lower()
+            import tempfile
+            base_dir = os.path.join(
+                os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~"),
+                "RATT",
+                "spool",
+            )
+            try:
+                os.makedirs(base_dir, exist_ok=True)
+            except OSError:
+                base_dir = os.path.join(tempfile.gettempdir(), "RATT", "spool")
+                os.makedirs(base_dir, exist_ok=True)
+            dest = os.path.join(base_dir, f"lossless_{secrets.token_hex(4)}_{fname}")
+            hasher = hashlib.sha256()
+            written = 0
+            try:
+                with open(dest, "wb") as out_f:
+                    first_chunk = body_part[:content_len] if content_len else body_part
+                    if first_chunk:
+                        out_f.write(first_chunk)
+                        hasher.update(first_chunk)
+                        written += len(first_chunk)
+                    while written < content_len:
+                        more = client.recv(min(65536, content_len - written))
+                        if not more:
+                            break
+                        out_f.write(more)
+                        hasher.update(more)
+                        written += len(more)
+                actual_sha = hasher.hexdigest().lower()
+                if expected_sha and actual_sha != expected_sha:
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
+                    _send_sync_http(client, "422 Unprocessable Entity", {"status": "error", "error": "SHA-256 mismatch"})
+                    return
+                res = clipboard_manager.store_files_to_slot(slot_id, [dest])
+                stored_ok = bool(res[0] if isinstance(res, tuple) else res)
+                if not stored_ok:
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
+                    _send_sync_http(client, "403 Forbidden", {"status": "error", "error": "Rejected by tier or security policy"})
+                    return
+                if hasattr(clipboard_manager, "_notify_listeners"):
+                    clipboard_manager._notify_listeners()
+                if hasattr(clipboard_manager, "app") and clipboard_manager.app:
+                    clipboard_manager.app._clip_dirty = True
+                _send_sync_http(client, "200 OK", {"status": "ok", "file_name": fname, "bytes": written, "sha256": actual_sha})
+            except Exception as exc:
+                try:
+                    if os.path.exists(dest):
+                        os.remove(dest)
+                except OSError:
+                    pass
+                _send_sync_http(client, "500 Internal Server Error", {"status": "error", "error": str(exc)})
+            return
+
+        # 2. Standard JSON body read
+        while len(body_part) < content_len:
+            remaining = content_len - len(body_part)
+            more = client.recv(min(16384, remaining))
+            if not more:
+                break
+            body_part += more
+            if len(body_part) > MAX_SYNC_BODY_BYTES:
+                _send_sync_http(client, "413 Payload Too Large", {"status": "error", "error": "Payload exceeds maximum allowed size"})
+                return
+        body = body_part[:content_len].decode("utf-8", errors="ignore") if content_len else body_part.decode("utf-8", errors="ignore")
 
         if request_path.startswith("/get_all_slots"):
             if not _verify_sync_request_auth(headers_map, {}, peer_ip):

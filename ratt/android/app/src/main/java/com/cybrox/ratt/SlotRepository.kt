@@ -64,6 +64,7 @@ object SlotRepository {
     private val encryptedBuffers = ConcurrentHashMap<Int, Pair<ByteArray, ByteArray>>()
     private val rawRamMirrors = ConcurrentHashMap<Int, ByteArray>()
     val liveSlots = ConcurrentHashMap<Int, RattSlot>()
+    val slotFilePaths = ConcurrentHashMap<Int, String>()
     val clearedSlots: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
     private var appContext: Context? = null
     private val listeners = mutableListOf<() -> Unit>()
@@ -321,6 +322,12 @@ object SlotRepository {
             Arrays.fill(ct, 0.toByte())
         }
         liveSlots.remove(slotId)?.wipeMemory()
+        slotFilePaths.remove(slotId)?.let { fp ->
+            try {
+                val f = java.io.File(fp)
+                if (f.exists()) f.delete()
+            } catch (_: Exception) {}
+        }
         MainActivity.liveSlots.remove(slotId)
         removeEncryptedPrefs(slotId)
         appContext?.let { ctx ->

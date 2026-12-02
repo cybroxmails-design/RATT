@@ -243,10 +243,109 @@ public class AppGroupDataManager {
             }
             try? FileManager.default.removeItem(at: slotFile)
         }
+        if let fPath = UserDefaults.standard.string(forKey: "slot_filepath_\(id)") {
+            try? FileManager.default.removeItem(atPath: fPath)
+            UserDefaults.standard.removeObject(forKey: "slot_filepath_\(id)")
+        }
         KeychainSlotStore.shared.clearSlot(id)
         syncPasteboardCarrier()
         let name = CFNotificationName("com.cybrox.ratt.slotCleared" as CFString)
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), name, nil, nil, true)
+    }
+
+    public func slotFileURL(id: Int) -> URL? {
+        guard let path = UserDefaults.standard.string(forKey: "slot_filepath_\(id)"),
+              !path.isEmpty,
+              FileManager.default.fileExists(atPath: path) else {
+            return nil
+        }
+        return URL(fileURLWithPath: path)
+    }
+
+    public func rattFilesDirectory() -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let dir = docs.appendingPathComponent("RATT_Files", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Streams raw binary bytes of a document, diagram, audio, or video file to PC or Android (`POST /sync_file`)
+    /// with SHA-256 integrity verification (zero deformation / zero recompression).
+    public func streamFileToPeer(
+        targetIp: String,
+        slotId: Int,
+        fileURL: URL,
+        completion: @escaping (Bool, String) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let accessed = fileURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { fileURL.stopAccessingSecurityScopedResource() }
+            }
+            guard let fileData = try? Data(contentsOf: fileURL), !fileData.isEmpty else {
+                DispatchQueue.main.async { completion(false, "Could not read selected file.") }
+                return
+            }
+            let maxBytes = 100 * 1024 * 1024
+            if fileData.count > maxBytes {
+                DispatchQueue.main.async { completion(false, "File exceeds 100 MB sync limit.") }
+                return
+            }
+            let fileName = fileURL.lastPathComponent
+            guard RattSecurityGuard.isSafeFileName(fileName) else {
+                DispatchQueue.main.async { completion(false, "Security Guard blocked unsafe file type: \(fileName)") }
+                return
+            }
+            let digest = SHA256.hash(data: fileData)
+            let shaHex = digest.map { String(format: "%02x", $0) }.joined()
+            let encodedName = fileName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? fileName
+            let token = self.getOrCreateSyncToken()
+
+            // Save local lossless copy into Documents/RATT_Files
+            let localDest = self.rattFilesDirectory().appendingPathComponent("slot_\(slotId)_\(fileName)")
+            try? fileData.write(to: localDest, options: [.atomic])
+            UserDefaults.standard.set(localDest.path, forKey: "slot_filepath_\(slotId)")
+            let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(fileData.count), countStyle: .file)
+            _ = self.saveSlot(
+                id: slotId,
+                content: "📎 \(fileName) (\(sizeStr), SHA-256 ✓)",
+                kind: "files",
+                fileName: fileName,
+                byteSize: fileData.count
+            )
+
+            let group = DispatchGroup()
+            var sentOk = false
+            for port in [49210, 49211] {
+                guard let url = URL(string: "http://\(targetIp):\(port)/sync_file") else { continue }
+                group.enter()
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 25.0
+                req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                req.setValue("\(fileData.count)", forHTTPHeaderField: "Content-Length")
+                req.setValue(token, forHTTPHeaderField: "X-RATT-Token")
+                req.setValue("\(slotId)", forHTTPHeaderField: "X-Slot-Id")
+                req.setValue(encodedName, forHTTPHeaderField: "X-File-Name")
+                req.setValue("files", forHTTPHeaderField: "X-File-Kind")
+                req.setValue(shaHex, forHTTPHeaderField: "X-SHA256")
+                req.httpBody = fileData
+                URLSession.shared.dataTask(with: req) { _, resp, _ in
+                    if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                        sentOk = true
+                    }
+                    group.leave()
+                }.resume()
+            }
+            group.notify(queue: .main) {
+                NotificationCenter.default.post(name: .slotUpdated, object: nil)
+                if sentOk {
+                    completion(true, "✅ Sent lossless \(fileName) (\(sizeStr), SHA-256 ✓) to \(targetIp)!")
+                } else {
+                    completion(false, "Saved \(fileName) in Slot #\(slotId), but could not reach \(targetIp).")
+                }
+            }
+        }
     }
 
     public func clearAllSlots() {
@@ -408,16 +507,29 @@ public class AppGroupDataManager {
 
                 var contentLength = 0
                 var suppliedToken = ""
+                var headersDict: [String: String] = [:]
                 for line in headerStr.components(separatedBy: "\r\n").dropFirst() {
                     if let colon = line.firstIndex(of: ":") {
                         let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
                         let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                        headersDict[k] = v
                         if k == "content-length", let cl = Int(v) {
                             contentLength = cl
                         } else if k == "x-ratt-token" {
                             suppliedToken = v
                         }
                     }
+                }
+
+                // Stream raw binary file/media/diagram payloads (`POST /sync_file`) up to 100 MB directly to disk!
+                if headerStr.contains("POST /sync_file") {
+                    self.handleStreamingFileUpload(
+                        conn: conn,
+                        headers: headersDict,
+                        contentLength: contentLength,
+                        initialBody: bodyData
+                    )
+                    return
                 }
 
                 // If full HTTP body hasn't arrived yet and connection is still open, keep receiving!
@@ -441,6 +553,102 @@ public class AppGroupDataManager {
                 conn.cancel()
             }
         }
+    }
+
+    private func handleStreamingFileUpload(
+        conn: NWConnection,
+        headers: [String: String],
+        contentLength: Int,
+        initialBody: Data
+    ) {
+        let maxFileBytes = 100 * 1024 * 1024
+        guard contentLength > 0 && contentLength <= maxFileBytes else {
+            let errResp = "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 31\r\n\r\n{\"status\":\"error\",\"error\":\"cap\"}"
+            conn.send(content: Data(errResp.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+        if let tok = headers["x-ratt-token"], !tok.isEmpty {
+            self.setSyncToken(tok)
+        }
+        let slotId = max(1, min(10, Int(headers["x-slot-id"] ?? "1") ?? 1))
+        let rawName = (headers["x-file-name"] ?? "synced_file.bin").removingPercentEncoding ?? "synced_file.bin"
+        let safeName = (rawName as NSString).lastPathComponent
+        guard RattSecurityGuard.isSafeFileName(safeName) else {
+            let errResp = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 36\r\n\r\n{\"status\":\"error\",\"error\":\"blocked\"}"
+            conn.send(content: Data(errResp.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+        let expectedSha = (headers["x-sha256"] ?? "").lowercased()
+        let kind = headers["x-file-kind"] ?? "files"
+        let mime = headers["x-mime-type"] ?? "application/octet-stream"
+
+        let destURL = self.rattFilesDirectory().appendingPathComponent("slot_\(slotId)_\(safeName)")
+        FileManager.default.createFile(atPath: destURL.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: destURL) else {
+            conn.cancel()
+            return
+        }
+        var hasher = SHA256()
+        var written = 0
+        if !initialBody.isEmpty {
+            let slice = initialBody.count > contentLength ? initialBody.prefix(contentLength) : initialBody
+            handle.write(slice)
+            hasher.update(data: slice)
+            written += slice.count
+        }
+
+        func finishUpload() {
+            try? handle.close()
+            let actualSha = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            if !expectedSha.isEmpty && actualSha != expectedSha {
+                try? FileManager.default.removeItem(at: destURL)
+                let bad = "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 35\r\n\r\n{\"status\":\"error\",\"error\":\"sha256\"}"
+                conn.send(content: Data(bad.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
+            UserDefaults.standard.set(destURL.path, forKey: "slot_filepath_\(slotId)")
+            let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(written), countStyle: .file)
+            _ = self.saveSlot(
+                id: slotId,
+                content: "📎 \(safeName) (\(sizeStr), SHA-256 ✓)",
+                kind: kind,
+                fileName: safeName,
+                mimeType: mime,
+                byteSize: written
+            )
+            DispatchQueue.main.async {
+                if kind == "image", let imgData = try? Data(contentsOf: destURL), let img = UIImage(data: imgData) {
+                    UIPasteboard.general.image = img
+                }
+                NotificationCenter.default.post(name: .slotUpdated, object: nil)
+            }
+            let ok = "{\"status\":\"ok\",\"bytes\":\(written),\"sha256\":\"\(actualSha)\"}"
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: \(ok.utf8.count)\r\n\r\n\(ok)"
+            conn.send(content: Data(hdr.utf8), completion: .contentProcessed { _ in conn.cancel() })
+        }
+
+        func pumpNextChunk() {
+            if written >= contentLength {
+                finishUpload()
+                return
+            }
+            let remaining = contentLength - written
+            conn.receive(minimumIncompleteLength: 1, maximumLength: min(65536, remaining)) { chunk, _, isComplete, err in
+                if let chunk = chunk, !chunk.isEmpty {
+                    let take = chunk.count > remaining ? chunk.prefix(remaining) : chunk
+                    handle.write(take)
+                    hasher.update(data: take)
+                    written += take.count
+                }
+                if written >= contentLength || isComplete || err != nil {
+                    finishUpload()
+                } else {
+                    pumpNextChunk()
+                }
+            }
+        }
+
+        pumpNextChunk()
     }
 
     private func extractPeerIp(from conn: NWConnection) -> String? {
