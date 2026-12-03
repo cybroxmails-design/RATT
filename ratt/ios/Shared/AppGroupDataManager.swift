@@ -62,6 +62,8 @@ public class AppGroupDataManager {
         }
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
     }()
+    private let keychainService = "com.cybrox.ratt.keychain"
+    private let keychainAccessGroup = "com.cybrox.ratt"
     private let syncTokenAccount = "com.cybrox.ratt.synctoken.v2"
     private let replayWindowSeconds: TimeInterval = 120.0
     private var seenNonces: [String: TimeInterval] = [:]
