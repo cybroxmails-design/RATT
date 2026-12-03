@@ -1,7 +1,6 @@
-// RattKeyboardViewController.swift — Option 2: Minimal "Slot Picker Only" Extension
-// Zero QWERTY keys. Shows a sleek dark frosted-glass panel of your filled RATT slots (#1–#10).
-// 1 tap on any slot pastes the sanitized text directly at your cursor and automatically
-// switches back to your Apple iOS keyboard (advanceToNextInputMode()).
+// RattKeyboardViewController.swift — Option 2: Fast Square-Tile "Slot Picker Only" Extension
+// Zero QWERTY keys. Smooth, zero-lag square slot tiles (#1–#10) with async background loading.
+// 1 tap on any square slot tile pastes directly at your cursor and auto-returns to Apple Keyboard.
 
 import UIKit
 
@@ -10,9 +9,10 @@ class RattKeyboardViewController: UIInputViewController {
     private let slotStore = KeychainSlotStore.shared
 
     private var statusPillLabel: UILabel!
-    private var slotListScroll: UIScrollView!
-    private var slotListStack: UIStackView!
+    private var gridContainer: UIStackView!
     private var heightConstraint: NSLayoutConstraint?
+    private var currentSlots: [(Int, RattSlot)] = []
+    private var isLoadingSlots: Bool = false
 
     private let pcSlotHexColors = [
         "#00BFFF", "#10B981", "#F59E0B", "#8B5CF6", "#EC4899",
@@ -21,17 +21,15 @@ class RattKeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        _ = SecurityHardening.enforceRuntimeDefense()
         view.backgroundColor = UIColor(red: 0.05, green: 0.07, blue: 0.09, alpha: 1.0) // #0D1117
 
-        let hc = view.heightAnchor.constraint(equalToConstant: 268)
+        let hc = view.heightAnchor.constraint(equalToConstant: 256)
         hc.priority = UILayoutPriority(999)
         hc.isActive = true
         self.heightConstraint = hc
 
-        setupFrostedBackground()
-        setupHeaderBar()
-        setupSlotScrollList()
+        setupTopAccentAndHeader()
+        setupSquareGridContainer()
         observeDarwinDeletionNotification()
 
         NotificationCenter.default.addObserver(
@@ -44,9 +42,7 @@ class RattKeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        _ = dataManager.importSlotsFromPasteboardCarrier()
-        refreshSlotList()
-        pullSlotsFromLocalhostIfAvailable()
+        reloadSlotsAsync(alsoPollLocalhost: true)
     }
 
     private func colorFromHex(_ hex: String) -> UIColor {
@@ -59,44 +55,24 @@ class RattKeyboardViewController: UIInputViewController {
         return UIColor(red: r, green: g, blue: b, alpha: 1.0)
     }
 
-    // MARK: - 1. Frosted Dark Glass Background + Top Accent Line
+    // MARK: - 1. Lightweight Top Accent + Header Bar
 
-    private func setupFrostedBackground() {
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(blur)
-
+    private func setupTopAccentAndHeader() {
         let topAccent = UIView()
         topAccent.translatesAutoresizingMaskIntoConstraints = false
         topAccent.backgroundColor = colorFromHex("#00BFFF")
         view.addSubview(topAccent)
 
-        NSLayoutConstraint.activate([
-            blur.topAnchor.constraint(equalTo: view.topAnchor),
-            blur.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            blur.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            blur.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            topAccent.topAnchor.constraint(equalTo: view.topAnchor),
-            topAccent.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            topAccent.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topAccent.heightAnchor.constraint(equalToConstant: 2)
-        ])
-    }
-
-    // MARK: - 2. Compact Header Bar (Paste from RATT + Auto-Return Pill + Apple KB Button)
-
-    private func setupHeaderBar() {
         let header = UIView()
         header.translatesAutoresizingMaskIntoConstraints = false
-        header.backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 0.85)
+        header.backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
         view.addSubview(header)
 
         let badge = UILabel()
         badge.translatesAutoresizingMaskIntoConstraints = false
         badge.text = "R"
         badge.textAlignment = .center
-        badge.font = UIFont.systemFont(ofSize: 14, weight: .heavy)
+        badge.font = UIFont.systemFont(ofSize: 13, weight: .heavy)
         badge.textColor = .black
         badge.backgroundColor = colorFromHex("#00BFFF")
         badge.layer.cornerRadius = 6
@@ -106,34 +82,32 @@ class RattKeyboardViewController: UIInputViewController {
         let titleLbl = UILabel()
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
         titleLbl.text = "Paste from RATT"
-        titleLbl.font = UIFont.systemFont(ofSize: 14, weight: .bold)
+        titleLbl.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
         titleLbl.textColor = .white
         header.addSubview(titleLbl)
 
         let pill = UILabel()
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.text = " Auto-returns to Apple KB "
-        pill.font = UIFont.systemFont(ofSize: 10, weight: .bold)
+        pill.text = " Tap a square to paste "
+        pill.font = UIFont.systemFont(ofSize: 9.5, weight: .bold)
         pill.textColor = colorFromHex("#39FF14")
-        pill.backgroundColor = colorFromHex("#10B981").withAlphaComponent(0.18)
-        pill.layer.cornerRadius = 5
-        pill.layer.borderWidth = 0.8
-        pill.layer.borderColor = colorFromHex("#10B981").withAlphaComponent(0.6).cgColor
+        pill.backgroundColor = colorFromHex("#10B981").withAlphaComponent(0.16)
+        pill.layer.cornerRadius = 4
         pill.clipsToBounds = true
         header.addSubview(pill)
         self.statusPillLabel = pill
 
-        let refreshBtn = UIButton(type: .system)
+        let refreshBtn = UIButton(type: .custom)
         refreshBtn.translatesAutoresizingMaskIntoConstraints = false
         refreshBtn.setTitle("↻", for: .normal)
         refreshBtn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .bold)
         refreshBtn.setTitleColor(colorFromHex("#00BFFF"), for: .normal)
-        refreshBtn.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
+        refreshBtn.backgroundColor = UIColor(white: 1.0, alpha: 0.09)
         refreshBtn.layer.cornerRadius = 7
         refreshBtn.addTarget(self, action: #selector(onRefreshTapped), for: .touchUpInside)
         header.addSubview(refreshBtn)
 
-        let appleKbBtn = UIButton(type: .system)
+        let appleKbBtn = UIButton(type: .custom)
         appleKbBtn.translatesAutoresizingMaskIntoConstraints = false
         appleKbBtn.setTitle("🌐 Apple KB", for: .normal)
         appleKbBtn.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
@@ -146,89 +120,95 @@ class RattKeyboardViewController: UIInputViewController {
         header.addSubview(appleKbBtn)
 
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: view.topAnchor, constant: 2),
+            topAccent.topAnchor.constraint(equalTo: view.topAnchor),
+            topAccent.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topAccent.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topAccent.heightAnchor.constraint(equalToConstant: 2),
+
+            header.topAnchor.constraint(equalTo: topAccent.bottomAnchor),
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 46),
+            header.heightAnchor.constraint(equalToConstant: 42),
 
             badge.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 10),
             badge.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            badge.widthAnchor.constraint(equalToConstant: 24),
-            badge.heightAnchor.constraint(equalToConstant: 24),
+            badge.widthAnchor.constraint(equalToConstant: 22),
+            badge.heightAnchor.constraint(equalToConstant: 22),
 
             titleLbl.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 7),
-            titleLbl.topAnchor.constraint(equalTo: header.topAnchor, constant: 6),
+            titleLbl.topAnchor.constraint(equalTo: header.topAnchor, constant: 5),
 
             pill.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 7),
-            pill.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 2),
-            pill.heightAnchor.constraint(equalToConstant: 15),
+            pill.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 1),
+            pill.heightAnchor.constraint(equalToConstant: 14),
 
             appleKbBtn.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -10),
             appleKbBtn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            appleKbBtn.widthAnchor.constraint(equalToConstant: 86),
-            appleKbBtn.heightAnchor.constraint(equalToConstant: 30),
+            appleKbBtn.widthAnchor.constraint(equalToConstant: 88),
+            appleKbBtn.heightAnchor.constraint(equalToConstant: 28),
 
             refreshBtn.trailingAnchor.constraint(equalTo: appleKbBtn.leadingAnchor, constant: -6),
             refreshBtn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            refreshBtn.widthAnchor.constraint(equalToConstant: 30),
-            refreshBtn.heightAnchor.constraint(equalToConstant: 30)
+            refreshBtn.widthAnchor.constraint(equalToConstant: 28),
+            refreshBtn.heightAnchor.constraint(equalToConstant: 28)
         ])
     }
 
-    // MARK: - 3. Scrollable Filled Slot Cards (No QWERTY Keys)
+    // MARK: - 2. Instant-Response Square Tile Grid (Zero Scroll Lag)
 
-    private func setupSlotScrollList() {
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.showsVerticalScrollIndicator = true
-        scroll.alwaysBounceVertical = true
-        view.addSubview(scroll)
-        self.slotListScroll = scroll
-
-        let stack = UIStackView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .vertical
-        stack.spacing = 7
-        scroll.addSubview(stack)
-        self.slotListStack = stack
+    private func setupSquareGridContainer() {
+        let grid = UIStackView()
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        grid.axis = .vertical
+        grid.spacing = 8
+        grid.distribution = .fillEqually
+        view.addSubview(grid)
+        self.gridContainer = grid
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.topAnchor, constant: 54),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+            grid.topAnchor.constraint(equalTo: view.topAnchor, constant: 52),
+            grid.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            grid.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            grid.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10)
         ])
     }
 
-    private func loadAllFilledSlots() -> [(Int, RattSlot)] {
-        var list: [(Int, RattSlot)] = []
-        for s in 1...10 {
-            if let dec = slotStore.decryptSlot(s), !dec.isEmpty {
-                list.append((s, RattSlot(id: s, content: dec)))
-            } else if let slot = dataManager.loadSlot(id: s), !slot.content.isEmpty {
-                list.append((s, slot))
+    private func reloadSlotsAsync(alsoPollLocalhost: Bool) {
+        if isLoadingSlots { return }
+        isLoadingSlots = true
+        let fullAccess = self.hasFullAccess
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            _ = self.dataManager.importSlotsFromPasteboardCarrier()
+            var loaded: [(Int, RattSlot)] = []
+            for s in 1...10 {
+                if let dec = self.slotStore.decryptSlot(s), !dec.isEmpty {
+                    loaded.append((s, RattSlot(id: s, content: dec)))
+                } else if let slot = self.dataManager.loadSlot(id: s), !slot.content.isEmpty {
+                    loaded.append((s, slot))
+                }
+            }
+            DispatchQueue.main.async {
+                self.isLoadingSlots = false
+                self.currentSlots = loaded
+                self.renderSquareGrid(filled: loaded, hasFullAccess: fullAccess)
+                if alsoPollLocalhost && fullAccess {
+                    self.pullSlotsFromLocalhostIfAvailable()
+                }
             }
         }
-        return list
     }
 
-    private func refreshSlotList() {
-        for sub in slotListStack.arrangedSubviews {
-            slotListStack.removeArrangedSubview(sub)
+    private func renderSquareGrid(filled: [(Int, RattSlot)], hasFullAccess: Bool) {
+        for sub in gridContainer.arrangedSubviews {
+            gridContainer.removeArrangedSubview(sub)
             sub.removeFromSuperview()
         }
 
-        let filled = loadAllFilledSlots()
-
-        if !self.hasFullAccess && filled.isEmpty {
+        if !hasFullAccess && filled.isEmpty {
             addInfoCard(
-                text: "Enable 'Allow Full Access' in:\nSettings → General → Keyboard → Keyboards → RATT Slot Picker\nso RATT can read your saved slots.",
+                text: "Enable 'Allow Full Access' in:\nSettings → General → Keyboard → Keyboards → RATT Slot Picker",
                 textColor: UIColor(red: 1.0, green: 0.80, blue: 0.25, alpha: 1.0)
             )
             return
@@ -236,21 +216,51 @@ class RattKeyboardViewController: UIInputViewController {
 
         if filled.isEmpty {
             addInfoCard(
-                text: "No saved RATT slots yet.\nOpen RATT to save or sync text into Slots #1–#10, then tap 🌐 to paste here.",
+                text: "No saved RATT slots yet.\nOpen RATT to save or sync text into Slots #1–#10.",
                 textColor: UIColor(white: 0.82, alpha: 1.0)
             )
             return
         }
 
-        for (slotId, slot) in filled {
-            slotListStack.addArrangedSubview(makeSlotCard(slotId: slotId, slot: slot))
+        // Dynamic square tile grid:
+        // 1–6 slots -> 3 columns × 2 rows (big comfortable squares)
+        // 7–8 slots -> 4 columns × 2 rows
+        // 9–10 slots -> 5 columns × 2 rows
+        let cols: Int
+        if filled.count <= 6 {
+            cols = 3
+        } else if filled.count <= 8 {
+            cols = 4
+        } else {
+            cols = 5
+        }
+        let rows = 2
+
+        for r in 0..<rows {
+            let rowStack = UIStackView()
+            rowStack.axis = .horizontal
+            rowStack.spacing = 8
+            rowStack.distribution = .fillEqually
+
+            for c in 0..<cols {
+                let idx = r * cols + c
+                if idx < filled.count {
+                    let (slotId, slot) = filled[idx]
+                    rowStack.addArrangedSubview(makeSquareSlotTile(slotId: slotId, slot: slot))
+                } else {
+                    let spacer = UIView()
+                    spacer.backgroundColor = .clear
+                    spacer.isUserInteractionEnabled = false
+                    rowStack.addArrangedSubview(spacer)
+                }
+            }
+            gridContainer.addArrangedSubview(rowStack)
         }
     }
 
     private func addInfoCard(text: String, textColor: UIColor) {
         let card = UIView()
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.backgroundColor = UIColor(red: 0.09, green: 0.11, blue: 0.15, alpha: 0.9)
+        card.backgroundColor = UIColor(red: 0.09, green: 0.11, blue: 0.15, alpha: 1.0)
         card.layer.cornerRadius = 10
         card.layer.borderWidth = 1
         card.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
@@ -264,108 +274,123 @@ class RattKeyboardViewController: UIInputViewController {
         lbl.text = text
         card.addSubview(lbl)
 
-        let backBtn = UIButton(type: .system)
+        let backBtn = UIButton(type: .custom)
         backBtn.translatesAutoresizingMaskIntoConstraints = false
         backBtn.setTitle("🌐 Return to Apple Keyboard", for: .normal)
         backBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
         backBtn.setTitleColor(.black, for: .normal)
         backBtn.backgroundColor = colorFromHex("#00BFFF")
-        backBtn.layer.cornerRadius = 7
+        backBtn.layer.cornerRadius = 8
         backBtn.addTarget(self, action: #selector(onReturnToAppleKeyboard), for: .touchUpInside)
         card.addSubview(backBtn)
 
         NSLayoutConstraint.activate([
-            lbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            lbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            lbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            lbl.centerYAnchor.constraint(equalTo: card.centerYAnchor, constant: -20),
+            lbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            lbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
 
             backBtn.topAnchor.constraint(equalTo: lbl.bottomAnchor, constant: 14),
             backBtn.centerXAnchor.constraint(equalTo: card.centerXAnchor),
             backBtn.widthAnchor.constraint(equalToConstant: 210),
-            backBtn.heightAnchor.constraint(equalToConstant: 34),
-            backBtn.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16)
+            backBtn.heightAnchor.constraint(equalToConstant: 36)
         ])
 
-        slotListStack.addArrangedSubview(card)
+        gridContainer.addArrangedSubview(card)
     }
 
-    private func makeSlotCard(slotId: Int, slot: RattSlot) -> UIControl {
+    private func makeSquareSlotTile(slotId: Int, slot: RattSlot) -> UIButton {
         let accent = colorFromHex(pcSlotHexColors[(slotId - 1) % pcSlotHexColors.count])
 
-        let card = UIControl()
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.backgroundColor = UIColor(red: 0.09, green: 0.11, blue: 0.15, alpha: 0.92)
-        card.layer.cornerRadius = 9
-        card.layer.borderWidth = 1.4
-        card.layer.borderColor = accent.cgColor
-        card.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        let tile = UIButton(type: .custom)
+        tile.backgroundColor = UIColor(red: 0.09, green: 0.11, blue: 0.15, alpha: 1.0)
+        tile.layer.cornerRadius = 11
+        tile.layer.borderWidth = 1.6
+        tile.layer.borderColor = accent.cgColor
 
+        // Top row inside square: colored #N badge + green dot
         let numBadge = UILabel()
         numBadge.translatesAutoresizingMaskIntoConstraints = false
         numBadge.text = "#\(slotId)"
         numBadge.textAlignment = .center
-        numBadge.font = UIFont.systemFont(ofSize: 12, weight: .heavy)
+        numBadge.font = UIFont.systemFont(ofSize: 11, weight: .heavy)
         numBadge.textColor = .white
         numBadge.backgroundColor = accent
-        numBadge.layer.cornerRadius = 6
+        numBadge.layer.cornerRadius = 5
         numBadge.clipsToBounds = true
         numBadge.isUserInteractionEnabled = false
-        card.addSubview(numBadge)
+        tile.addSubview(numBadge)
 
+        let pasteDot = UILabel()
+        pasteDot.translatesAutoresizingMaskIntoConstraints = false
+        pasteDot.text = "PASTE"
+        pasteDot.textAlignment = .center
+        pasteDot.font = UIFont.systemFont(ofSize: 8.5, weight: .heavy)
+        pasteDot.textColor = .black
+        pasteDot.backgroundColor = colorFromHex("#39FF14")
+        pasteDot.layer.cornerRadius = 4
+        pasteDot.clipsToBounds = true
+        pasteDot.isUserInteractionEnabled = false
+        tile.addSubview(pasteDot)
+
+        // Multi-line preview text filling the square tile
         let preview = slot.content
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let previewLbl = UILabel()
         previewLbl.translatesAutoresizingMaskIntoConstraints = false
         previewLbl.text = preview
-        previewLbl.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        previewLbl.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
         previewLbl.textColor = .white
+        previewLbl.numberOfLines = 3
         previewLbl.lineBreakMode = .byTruncatingTail
         previewLbl.isUserInteractionEnabled = false
-        card.addSubview(previewLbl)
-
-        let pastePill = UILabel()
-        pastePill.translatesAutoresizingMaskIntoConstraints = false
-        pastePill.text = "PASTE"
-        pastePill.textAlignment = .center
-        pastePill.font = UIFont.systemFont(ofSize: 10.5, weight: .heavy)
-        pastePill.textColor = .black
-        pastePill.backgroundColor = colorFromHex("#39FF14")
-        pastePill.layer.cornerRadius = 5
-        pastePill.clipsToBounds = true
-        pastePill.isUserInteractionEnabled = false
-        card.addSubview(pastePill)
+        tile.addSubview(previewLbl)
 
         NSLayoutConstraint.activate([
-            numBadge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            numBadge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            numBadge.widthAnchor.constraint(equalToConstant: 32),
-            numBadge.heightAnchor.constraint(equalToConstant: 26),
+            numBadge.topAnchor.constraint(equalTo: tile.topAnchor, constant: 7),
+            numBadge.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 7),
+            numBadge.widthAnchor.constraint(equalToConstant: 26),
+            numBadge.heightAnchor.constraint(equalToConstant: 20),
 
-            pastePill.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
-            pastePill.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            pastePill.widthAnchor.constraint(equalToConstant: 52),
-            pastePill.heightAnchor.constraint(equalToConstant: 24),
+            pasteDot.topAnchor.constraint(equalTo: tile.topAnchor, constant: 8),
+            pasteDot.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -7),
+            pasteDot.widthAnchor.constraint(equalToConstant: 36),
+            pasteDot.heightAnchor.constraint(equalToConstant: 17),
 
-            previewLbl.leadingAnchor.constraint(equalTo: numBadge.trailingAnchor, constant: 8),
-            previewLbl.trailingAnchor.constraint(equalTo: pastePill.leadingAnchor, constant: -8),
-            previewLbl.centerYAnchor.constraint(equalTo: card.centerYAnchor)
+            previewLbl.topAnchor.constraint(equalTo: numBadge.bottomAnchor, constant: 6),
+            previewLbl.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 7),
+            previewLbl.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -7),
+            previewLbl.bottomAnchor.constraint(lessThanOrEqualTo: tile.bottomAnchor, constant: -6)
         ])
 
-        card.addAction(UIAction { [weak self] _ in
+        // Instant tactile feedback on touch-down
+        tile.addAction(UIAction { _ in
+            tile.alpha = 0.65
+            tile.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
+        }, for: .touchDown)
+
+        let restore = UIAction { _ in
+            tile.alpha = 1.0
+            tile.transform = .identity
+        }
+        tile.addAction(restore, for: .touchCancel)
+        tile.addAction(restore, for: .touchDragExit)
+
+        tile.addAction(UIAction { [weak self] _ in
+            tile.alpha = 1.0
+            tile.transform = .identity
             self?.didSelectSlot(slot)
         }, for: .touchUpInside)
 
-        return card
+        return tile
     }
 
-    // MARK: - 4. 1-Tap Paste + Auto-Return to Apple Keyboard
+    // MARK: - 3. Instant 1-Tap Paste + Auto-Return to Apple Keyboard
 
     func didSelectSlot(_ slot: RattSlot) {
         if self.textDocumentProxy.isSecureTextEntry == true {
             statusPillLabel.text = " Blocked in password field "
             statusPillLabel.textColor = UIColor(red: 1.0, green: 0.45, blue: 0.45, alpha: 1.0)
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
         if slot.kind == "files", let fname = slot.fileName, !RattSecurityGuard.isSafeFileName(fname) {
@@ -375,11 +400,11 @@ class RattKeyboardViewController: UIInputViewController {
         guard isSafe, !clean.isEmpty else { return }
 
         self.textDocumentProxy.insertText(clean)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        statusPillLabel.text = " Pasted Slot #\(slot.id) ✓ "
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        statusPillLabel.text = " Pasted #\(slot.id) ✓ "
 
-        // Automatically switch back to the user's Apple keyboard right after pasting
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+        // Immediately switch back to the Apple keyboard
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
             self?.advanceToNextInputMode()
         }
     }
@@ -389,12 +414,10 @@ class RattKeyboardViewController: UIInputViewController {
     }
 
     @objc private func onRefreshTapped() {
-        _ = dataManager.importSlotsFromPasteboardCarrier()
-        refreshSlotList()
-        pullSlotsFromLocalhostIfAvailable()
+        reloadSlotsAsync(alsoPollLocalhost: true)
     }
 
-    // MARK: - 5. Localhost Loopback Sync (Sideloadly / Free Apple ID Fallback)
+    // MARK: - 4. Localhost Loopback Sync (Background Thread)
 
     private func pullSlotsFromLocalhostIfAvailable() {
         guard self.hasFullAccess else { return }
@@ -413,14 +436,17 @@ class RattKeyboardViewController: UIInputViewController {
             var updated = false
             for (k, v) in slots {
                 if let sId = Int(k), (1...10).contains(sId), !v.isEmpty {
-                    _ = self.slotStore.encryptAndStore(slot: sId, text: v)
-                    _ = self.dataManager.saveSlot(id: sId, content: v)
-                    updated = true
+                    let existing = self.slotStore.decryptSlot(sId) ?? ""
+                    if existing != v {
+                        _ = self.slotStore.encryptAndStore(slot: sId, text: v)
+                        _ = self.dataManager.saveSlot(id: sId, content: v)
+                        updated = true
+                    }
                 }
             }
             if updated {
                 DispatchQueue.main.async {
-                    self.refreshSlotList()
+                    self.reloadSlotsAsync(alsoPollLocalhost: false)
                 }
             }
         }.resume()
@@ -439,8 +465,7 @@ class RattKeyboardViewController: UIInputViewController {
 
     @objc private func handleSlotClearedNotification() {
         DispatchQueue.main.async { [weak self] in
-            _ = self?.dataManager.importSlotsFromPasteboardCarrier()
-            self?.refreshSlotList()
+            self?.reloadSlotsAsync(alsoPollLocalhost: false)
         }
     }
 }
