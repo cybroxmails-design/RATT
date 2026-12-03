@@ -1539,8 +1539,11 @@ class MainActivity : Activity() {
                                 put("timestamp", System.currentTimeMillis() / 1000.0)
                                 put("nonce", java.util.UUID.randomUUID().toString())
                             }
+                            val lanKey = SlotRepository.deriveLanTransitKey(this@MainActivity)
+                            val enc = SlotRepository.encryptTransitFrame(json, lanKey)
+                            java.util.Arrays.fill(lanKey, 0.toByte())
                             val out = conn.outputStream
-                            out.write(json.toString().toByteArray(Charsets.UTF_8))
+                            out.write(enc.toString().toByteArray(Charsets.UTF_8))
                             out.flush()
                             out.close()
                             if (conn.responseCode in 200..299) {
@@ -1563,7 +1566,17 @@ class MainActivity : Activity() {
                     conn.setRequestProperty("X-RATT-Token", token)
                     if (conn.responseCode in 200..299) {
                         val body = conn.inputStream.bufferedReader().readText()
-                        val json = JSONObject(body)
+                        val rawJson = JSONObject(body)
+                        val json = if (rawJson.optString("alg") == "AES-256-GCM") {
+                            val lanKey = SlotRepository.deriveLanTransitKey(this@MainActivity)
+                            try {
+                                SlotRepository.decryptTransitFrame(rawJson, lanKey)
+                            } finally {
+                                java.util.Arrays.fill(lanKey, 0.toByte())
+                            }
+                        } else {
+                            rawJson
+                        }
                         val slotsObj = json.optJSONObject("slots")
                         val fileSlotsObj = json.optJSONObject("file_slots")
                         for (slotId in 1..10) {

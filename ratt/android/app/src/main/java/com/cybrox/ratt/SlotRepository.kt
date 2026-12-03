@@ -56,6 +56,7 @@ object SlotRepository {
     private const val GCM_TAG_LENGTH_BITS = 128  // 128-bit authentication tag
     private const val REPLAY_WINDOW_SECONDS = 86400L
     private const val MAX_SEEN_NONCES = 512
+    private val AAD_LAN_V2 = "RATT-LAN-V2".toByteArray(Charsets.UTF_8)
     private val AAD_ANDROID_FRAME = "RATT-Android-v2:aes256gcm".toByteArray(Charsets.UTF_8)
 
     @Volatile
@@ -554,11 +555,19 @@ object SlotRepository {
         System.arraycopy(ct, 0, combined, 0, ct.size)
         System.arraycopy(tag, 0, combined, ct.size, tag.size)
 
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(sessionKey, "AES"), spec)
-        cipher.updateAAD(AAD_ANDROID_FRAME)
-        val plain = cipher.doFinal(combined)
+        val plain = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(sessionKey, "AES"), spec)
+            cipher.updateAAD(AAD_LAN_V2)
+            cipher.doFinal(combined)
+        } catch (_: Exception) {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(sessionKey, "AES"), spec)
+            cipher.updateAAD(AAD_ANDROID_FRAME)
+            cipher.doFinal(combined)
+        }
         return try {
             JSONObject(String(plain, Charsets.UTF_8))
         } finally {
@@ -580,7 +589,7 @@ object SlotRepository {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(sessionKey, "AES"), spec)
-            cipher.updateAAD(AAD_ANDROID_FRAME)
+            cipher.updateAAD(AAD_LAN_V2)
             val sealed = cipher.doFinal(plain)
             val ct = sealed.copyOfRange(0, sealed.size - 16)
             val tag = sealed.copyOfRange(sealed.size - 16, sealed.size)

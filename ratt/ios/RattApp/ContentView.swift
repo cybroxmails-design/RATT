@@ -1212,7 +1212,7 @@ public struct ContentView: View {
                     "timestamp": Int(Date().timeIntervalSince1970),
                     "nonce": UUID().uuidString
                 ]
-                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                req.httpBody = dataManager.encryptLanPayload(payload)
                 URLSession.shared.dataTask(with: req).resume()
             }
         }
@@ -1235,7 +1235,7 @@ public struct ContentView: View {
                     "timestamp": Int(Date().timeIntervalSince1970),
                     "nonce": UUID().uuidString
                 ]
-                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                req.httpBody = dataManager.encryptLanPayload(payload)
                 URLSession.shared.dataTask(with: req).resume()
             }
         }
@@ -1257,7 +1257,7 @@ public struct ContentView: View {
                     "timestamp": Int(Date().timeIntervalSince1970),
                     "nonce": UUID().uuidString
                 ]
-                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                req.httpBody = dataManager.encryptLanPayload(payload)
                 URLSession.shared.dataTask(with: req).resume()
             }
         }
@@ -1337,7 +1337,7 @@ public struct ContentView: View {
                             "timestamp": Int(Date().timeIntervalSince1970),
                             "nonce": UUID().uuidString
                         ]
-                        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                        req.httpBody = dataManager.encryptLanPayload(payload)
                         URLSession.shared.dataTask(with: req).resume()
                     }
                 }
@@ -1368,9 +1368,19 @@ public struct ContentView: View {
                 req.setValue(token, forHTTPHeaderField: "X-RATT-Token")
                 URLSession.shared.dataTask(with: req) { data, resp, _ in
                     guard let httpResp = resp as? HTTPURLResponse, httpResp.statusCode == 200,
-                          let data = data,
-                          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let slots = json["slots"] as? [String: String] else {
+                          let data = data else {
+                        return
+                    }
+                    let json: [String: Any]
+                    if let decrypted = self.dataManager.decryptLanPayload(data) {
+                        json = decrypted
+                    } else if let plain = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                              (plain["alg"] as? String) != "AES-256-GCM" {
+                        json = plain
+                    } else {
+                        return
+                    }
+                    guard let slots = json["slots"] as? [String: String] else {
                         return
                     }
                     var changed = false

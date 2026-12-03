@@ -997,7 +997,10 @@ class RattApp:
             )
             with urllib.request.urlopen(req, timeout=5.0) as resp:
                 raw_resp = resp.read().decode("utf-8")
-                data = json.loads(raw_resp)
+                raw_obj = json.loads(raw_resp)
+                data = android_bridge.decrypt_lan_payload(raw_obj) if raw_obj.get("alg") == "AES-256-GCM" else raw_obj
+                if not isinstance(data, dict):
+                    raise ValueError("Failed to decrypt LAN E2EE response from phone (check pairing token)")
                 phone_slots = data.get("slots", {})
                 cleared_slots = [int(x) for x in data.get("cleared_slots", []) if str(x).isdigit()]
                 from ratt.clipboard_manager import SlotContentType
@@ -1036,7 +1039,10 @@ class RattApp:
                     )
                     with urllib.request.urlopen(req, timeout=4.0) as resp:
                         raw_resp = resp.read().decode("utf-8")
-                        data = json.loads(raw_resp)
+                        raw_obj = json.loads(raw_resp)
+                        data = android_bridge.decrypt_lan_payload(raw_obj) if raw_obj.get("alg") == "AES-256-GCM" else raw_obj
+                        if not isinstance(data, dict):
+                            raise ValueError("Failed to decrypt LAN E2EE response from phone")
                         phone_slots = data.get("slots", {})
                         cleared_slots = [int(x) for x in data.get("cleared_slots", []) if str(x).isdigit()]
                         from ratt.clipboard_manager import SlotContentType
@@ -1196,7 +1202,10 @@ class RattApp:
                 headers={"User-Agent": "RATT-PC", "X-RATT-Token": android_bridge.get_pc_sync_token()},
             )
             with urllib.request.urlopen(req, timeout=3.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                raw_obj = json.loads(resp.read().decode("utf-8"))
+                data = android_bridge.decrypt_lan_payload(raw_obj) if raw_obj.get("alg") == "AES-256-GCM" else raw_obj
+                if not isinstance(data, dict):
+                    raise ValueError("Failed to decrypt LAN E2EE response from iPhone")
                 phone_slots = data.get("slots", {})
                 from ratt.clipboard_manager import SlotContentType
                 for slot_str, content in phone_slots.items():
@@ -1250,13 +1259,11 @@ class RattApp:
                 pc_content = slot_obj.content or slot_obj.preview or ""
                 if pc_content and phone_slots.get(str(slot_num), "") != pc_content:
                     try:
-                        payload = json.dumps({
+                        payload = json.dumps(android_bridge.encrypt_lan_payload({
                             "action": "SYNC_TO_PHONE",
                             "slot_id": slot_num,
                             "content": pc_content,
-                            "timestamp": time.time(),
-                            "nonce": f"{int(time.time()*1000)}_{slot_num}",
-                        }).encode("utf-8")
+                        })).encode("utf-8")
                         req = urllib.request.Request(
                             f"http://{paired_ip}:49211/sync_slot",
                             data=payload,
@@ -1452,7 +1459,10 @@ class RattApp:
                     )
                     with urllib.request.urlopen(req, timeout=1.2) as resp:
                         raw = resp.read().decode("utf-8")
-                        data = json.loads(raw)
+                        raw_obj = json.loads(raw)
+                        data = android_bridge.decrypt_lan_payload(raw_obj) if raw_obj.get("alg") == "AES-256-GCM" else raw_obj
+                        if not isinstance(data, dict):
+                            continue
                         phone_slots = data.get("slots", {})
                         cleared_slots = [int(x) for x in data.get("cleared_slots", []) if str(x).isdigit()]
                         changed = False
