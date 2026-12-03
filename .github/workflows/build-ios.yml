@@ -24,6 +24,8 @@ jobs:
 
     - name: Build and Archive iOS App
       run: |
+        set +e
+        set -o pipefail
         xcodebuild archive \
           -project ratt/ios/Ratt.xcodeproj \
           -scheme RattApp \
@@ -33,7 +35,14 @@ jobs:
           CODE_SIGNING_ALLOWED=NO \
           CODE_SIGNING_REQUIRED=NO \
           CODE_SIGN_IDENTITY="" \
-          DEVELOPMENT_TEAM=""
+          DEVELOPMENT_TEAM="" 2>&1 | tee build.log
+        STATUS=${PIPESTATUS[0]}
+        if [ "$STATUS" -ne 0 ]; then
+          grep -E "(error:|fatal error:|BUILD FAILED)" build.log | head -n 25 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          exit "$STATUS"
+        fi
 
     - name: Package into IPA
       run: |
