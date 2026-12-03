@@ -142,19 +142,24 @@ struct CopyToRattSlotIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct RattShortcutsProvider: AppShortcutsProvider {
+    @AppShortcutsBuilder
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: PasteFromRattIntent(),
             phrases: [
                 "Paste from \(.applicationName)",
                 "Show \(.applicationName) slots"
-            ]
+            ],
+            shortTitle: "Paste from RATT",
+            systemImageName: "doc.on.clipboard"
         )
         AppShortcut(
             intent: CopyToRattSlotIntent(),
             phrases: [
                 "Save clipboard to \(.applicationName)"
-            ]
+            ],
+            shortTitle: "Save to RATT",
+            systemImageName: "square.and.arrow.down"
         )
     }
 }
