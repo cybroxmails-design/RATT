@@ -634,12 +634,12 @@ public struct ContentView: View {
                         Color(hex: "#0A0D12").ignoresSafeArea()
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
-                                // Keyboard Settings
+                                // Paste from RATT Pop-up Settings (Back Tap / Action Button)
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("RATT KEYBOARD SETTINGS")
+                                    Text("PASTE FROM RATT POP-UP (ANY APP)")
                                         .font(.system(size: 11, weight: .bold))
                                         .foregroundColor(Color(hex: "#39FF14"))
-                                    Text("To use 'Paste from RATT v2' on your keyboard inside WhatsApp, Messages, or Notes:\n1. Tap 'Open iOS Keyboard Settings' below\n2. Go to Keyboards → Add 'RATT v2'\n3. Enable 'Allow Full Access'")
+                                    Text("Trigger a translucent RATT slot chooser over WhatsApp, Messages, Notes, or any app without a custom keyboard (iOS 16+):\n1. Open iPhone Settings → Accessibility → Touch → Back Tap\n2. Choose Double Tap (or Triple Tap) → scroll to Shortcuts\n3. Select 'Paste from RATT'\n4. Double-tap the back of your iPhone in any app, pick a slot, then tap Paste!")
                                         .font(.system(size: 12))
                                         .foregroundColor(Color(hex: "#C9D1D9"))
                                     Button(action: {
@@ -648,8 +648,8 @@ public struct ContentView: View {
                                         }
                                     }) {
                                         HStack {
-                                            Image(systemName: "gearshape.fill")
-                                            Text("Open iOS Keyboard Settings")
+                                            Image(systemName: "hand.tap.fill")
+                                            Text("Open iPhone Settings (Back Tap)")
                                         }
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundColor(.white)
@@ -774,7 +774,7 @@ public struct ContentView: View {
                                     Text("HOW TO PASTE FROM ANY SLOT")
                                         .font(.system(size: 11, weight: .bold))
                                         .foregroundColor(Color(hex: "#00BFFF"))
-                                    Text("• In RATT iOS: Tap 'Paste from Slot' to open the transparent black slot list on top of the keyboard and choose any filled slot.\n• On the RATT v2 Keyboard (in Messages, WhatsApp, Notes): Tap 'Paste from RATT v2' at the top of the keyboard to view and paste from any filled slot.")
+                                    Text("• In RATT iOS: Tap 'Paste from Slot' to open the transparent black slot list and choose any filled slot.\n• In ANY Other App (WhatsApp, Messages, Notes, Safari): Assign 'Paste from RATT' to iPhone Back Tap (Settings → Accessibility → Touch → Back Tap) or Action Button, trigger it to show the translucent slot pop-up, pick a slot, then tap iOS Paste.")
                                         .font(.system(size: 12.5))
                                         .foregroundColor(Color(hex: "#C9D1D9"))
                                 }

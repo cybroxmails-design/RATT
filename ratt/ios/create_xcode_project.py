@@ -22,20 +22,12 @@ content = """// !$*UTF8*$!
 		A10000000000000000000004 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* Models.swift */; };
 		A10000000000000000000005 /* KeychainSlotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* KeychainSlotStore.swift */; };
 		A10000000000000000000006 /* RattSecurityGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* RattSecurityGuard.swift */; };
-		A10000000000000000000007 /* RattKeyboard.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000020 /* RattKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A10000000000000000000008 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* Assets.xcassets */; };
 		A10000000000000000000009 /* SecurityHardening.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* SecurityHardening.swift */; };
 		A10000000000000000000010 /* RattShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B30000000000000000000020 /* RattShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A10000000000000000000011 /* QRCodePairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* QRCodePairing.swift */; };
 		A10000000000000000000013 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* PrivacyInfo.xcprivacy */; };
-		A20000000000000000000001 /* RattKeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000001 /* RattKeyboardViewController.swift */; };
-		A20000000000000000000002 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000002 /* KeyboardViewController.swift */; };
-		A20000000000000000000003 /* AppGroupDataManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* AppGroupDataManager.swift */; };
-		A20000000000000000000004 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* Models.swift */; };
-		A20000000000000000000005 /* KeychainSlotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* KeychainSlotStore.swift */; };
-		A20000000000000000000006 /* RattSecurityGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* RattSecurityGuard.swift */; };
-		A20000000000000000000009 /* SecurityHardening.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* SecurityHardening.swift */; };
-		A20000000000000000000013 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000013 /* PrivacyInfo.xcprivacy */; };
+		A10000000000000000000015 /* RattSlotIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000015 /* RattSlotIntents.swift */; };
 		A30000000000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000000000000000000001 /* ShareViewController.swift */; };
 		A30000000000000000000002 /* AppGroupDataManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* AppGroupDataManager.swift */; };
 		A30000000000000000000003 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* Models.swift */; };
@@ -46,13 +38,6 @@ content = """// !$*UTF8*$!
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		C00000000000000000000001 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = AA0000000000000000000001 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = E00000000000000000000002 /* RattKeyboard */;
-			remoteInfo = RattKeyboard;
-		};
 		C00000000000000000000002 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = AA0000000000000000000001 /* Project object */;
@@ -69,7 +54,6 @@ content = """// !$*UTF8*$!
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
-				A10000000000000000000007 /* RattKeyboard.appex in Embed App Extensions */,
 				A10000000000000000000010 /* RattShareExtension.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
@@ -91,12 +75,7 @@ content = """// !$*UTF8*$!
 		B10000000000000000000012 /* RattApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RattApp.entitlements; sourceTree = "<group>"; };
 		B10000000000000000000013 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B10000000000000000000014 /* QRCodePairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRCodePairing.swift; sourceTree = "<group>"; };
-		B10000000000000000000020 /* RattKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RattKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		B20000000000000000000001 /* RattKeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RattKeyboardViewController.swift; sourceTree = "<group>"; };
-		B20000000000000000000002 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
-		B20000000000000000000011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		B20000000000000000000012 /* RattKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RattKeyboard.entitlements; sourceTree = "<group>"; };
-		B20000000000000000000013 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		B10000000000000000000015 /* RattSlotIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RattSlotIntents.swift; sourceTree = "<group>"; };
 		B30000000000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		B30000000000000000000011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B30000000000000000000012 /* RattShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RattShareExtension.entitlements; sourceTree = "<group>"; };
@@ -106,13 +85,6 @@ content = """// !$*UTF8*$!
 
 /* Begin PBXFrameworksBuildPhase section */
 		F10000000000000000000001 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		F20000000000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -146,6 +118,7 @@ content = """// !$*UTF8*$!
 				B10000000000000000000001 /* RattApp.swift */,
 				B10000000000000000000002 /* ContentView.swift */,
 				B10000000000000000000014 /* QRCodePairing.swift */,
+				B10000000000000000000015 /* RattSlotIntents.swift */,
 				B10000000000000000000008 /* Assets.xcassets */,
 				B10000000000000000000011 /* Info.plist */,
 				B10000000000000000000012 /* RattApp.entitlements */,
@@ -157,13 +130,8 @@ content = """// !$*UTF8*$!
 		D00000000000000000000002 /* RattKeyboard */ = {
 			isa = PBXGroup;
 			children = (
-				B20000000000000000000001 /* RattKeyboardViewController.swift */,
-				B20000000000000000000002 /* KeyboardViewController.swift */,
 				B10000000000000000000005 /* KeychainSlotStore.swift */,
 				B10000000000000000000006 /* RattSecurityGuard.swift */,
-				B20000000000000000000011 /* Info.plist */,
-				B20000000000000000000012 /* RattKeyboard.entitlements */,
-				B20000000000000000000013 /* PrivacyInfo.xcprivacy */,
 			);
 			path = RattKeyboard;
 			sourceTree = "<group>";
@@ -193,7 +161,6 @@ content = """// !$*UTF8*$!
 			isa = PBXGroup;
 			children = (
 				B10000000000000000000010 /* RattApp.app */,
-				B10000000000000000000020 /* RattKeyboard.appex */,
 				B30000000000000000000020 /* RattShareExtension.appex */,
 			);
 			name = Products;
@@ -214,30 +181,12 @@ content = """// !$*UTF8*$!
 			buildRules = (
 			);
 			dependencies = (
-				D10000000000000000000001 /* PBXTargetDependency */,
 				D10000000000000000000002 /* PBXTargetDependency */,
 			);
 			name = RattApp;
 			productName = RattApp;
 			productReference = B10000000000000000000010 /* RattApp.app */;
 			productType = "com.apple.product-type.application";
-		};
-		E00000000000000000000002 /* RattKeyboard */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = C20000000000000000000002 /* Build configuration list for PBXNativeTarget "RattKeyboard" */;
-			buildPhases = (
-				FA0000000000000000000002 /* Sources */,
-				F20000000000000000000001 /* Frameworks */,
-				F00000000000000000000002 /* Resources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			name = RattKeyboard;
-			productName = RattKeyboard;
-			productReference = B10000000000000000000020 /* RattKeyboard.appex */;
-			productType = "com.apple.product-type.app-extension";
 		};
 		E00000000000000000000003 /* RattShareExtension */ = {
 			isa = PBXNativeTarget;
@@ -268,9 +217,6 @@ content = """// !$*UTF8*$!
 					E00000000000000000000001 = {
 						CreatedOnToolsVersion = 15.0;
 					};
-					E00000000000000000000002 = {
-						CreatedOnToolsVersion = 15.0;
-					};
 					E00000000000000000000003 = {
 						CreatedOnToolsVersion = 15.0;
 					};
@@ -290,7 +236,6 @@ content = """// !$*UTF8*$!
 			projectRoot = "";
 			targets = (
 				E00000000000000000000001 /* RattApp */,
-				E00000000000000000000002 /* RattKeyboard */,
 				E00000000000000000000003 /* RattShareExtension */,
 			);
 		};
@@ -303,14 +248,6 @@ content = """// !$*UTF8*$!
 			files = (
 				A10000000000000000000008 /* Assets.xcassets in Resources */,
 				A10000000000000000000013 /* PrivacyInfo.xcprivacy in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		F00000000000000000000002 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A20000000000000000000013 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -332,25 +269,12 @@ content = """// !$*UTF8*$!
 				A10000000000000000000001 /* RattApp.swift in Sources */,
 				A10000000000000000000002 /* ContentView.swift in Sources */,
 				A10000000000000000000011 /* QRCodePairing.swift in Sources */,
+				A10000000000000000000015 /* RattSlotIntents.swift in Sources */,
 				A10000000000000000000003 /* AppGroupDataManager.swift in Sources */,
 				A10000000000000000000004 /* Models.swift in Sources */,
 				A10000000000000000000005 /* KeychainSlotStore.swift in Sources */,
 				A10000000000000000000006 /* RattSecurityGuard.swift in Sources */,
 				A10000000000000000000009 /* SecurityHardening.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		FA0000000000000000000002 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A20000000000000000000001 /* RattKeyboardViewController.swift in Sources */,
-				A20000000000000000000002 /* KeyboardViewController.swift in Sources */,
-				A20000000000000000000003 /* AppGroupDataManager.swift in Sources */,
-				A20000000000000000000004 /* Models.swift in Sources */,
-				A20000000000000000000005 /* KeychainSlotStore.swift in Sources */,
-				A20000000000000000000006 /* RattSecurityGuard.swift in Sources */,
-				A20000000000000000000009 /* SecurityHardening.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -370,11 +294,6 @@ content = """// !$*UTF8*$!
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		D10000000000000000000001 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = E00000000000000000000002 /* RattKeyboard */;
-			targetProxy = C00000000000000000000001 /* PBXContainerItemProxy */;
-		};
 		D10000000000000000000002 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = E00000000000000000000003 /* RattShareExtension */;
@@ -484,56 +403,6 @@ content = """// !$*UTF8*$!
 			};
 			name = Release;
 		};
-		BC2000000000000000000001 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = RattKeyboard/RattKeyboard.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
-				DEVELOPMENT_TEAM = "";
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = RattKeyboard/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
-				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.cybrox.ratt.RattKeyboard;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SKIP_INSTALL = YES;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
-		BC2000000000000000000002 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = RattKeyboard/RattKeyboard.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
-				DEVELOPMENT_TEAM = "";
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = RattKeyboard/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
-				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.cybrox.ratt.RattKeyboard;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SKIP_INSTALL = YES;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Release;
-		};
 		BC3000000000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -601,15 +470,6 @@ content = """// !$*UTF8*$!
 			buildConfigurations = (
 				BC1000000000000000000001 /* Debug */,
 				BC1000000000000000000002 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		C20000000000000000000002 /* Build configuration list for PBXNativeTarget "RattKeyboard" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				BC2000000000000000000001 /* Debug */,
-				BC2000000000000000000002 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
