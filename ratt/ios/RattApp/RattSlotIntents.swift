@@ -88,7 +88,7 @@ struct PasteFromRattIntent: AppIntent {
         }
 
         await MainActor.run {
-            let opts: [UIPasteboard.Option: Any] = [
+            let opts: [UIPasteboard.OptionsKey: Any] = [
                 .localOnly: true,
                 .expirationDate: Date().addingTimeInterval(600)
             ]
