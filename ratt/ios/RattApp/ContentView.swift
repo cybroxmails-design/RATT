@@ -1023,20 +1023,26 @@ public struct ContentView: View {
 
     private func sendPickedFileLosslessly(url: URL) {
         let targetSlot = (1...10).first(where: { slotPreviews[$0] == nil }) ?? 1
-        guard let targetIp = allPairedIps.first else {
+        let peers = allPairedIps
+        guard !peers.isEmpty else {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             let localDest = dataManager.rattFilesDirectory().appendingPathComponent("slot_\(targetSlot)_\(url.lastPathComponent)")
             try? FileManager.default.removeItem(at: localDest)
             try? FileManager.default.copyItem(at: url, to: localDest)
             UserDefaults.standard.set(localDest.path, forKey: "slot_filepath_\(targetSlot)")
+            dataManager.markSlotFilled(targetSlot)
             _ = dataManager.saveSlot(id: targetSlot, content: "📎 \(url.lastPathComponent) (Saved Locally)", kind: "files", fileName: url.lastPathComponent)
             refreshSlots()
             setStatus("📎 Saved \(url.lastPathComponent) in Slot #\(targetSlot). Pair with PC or Android to sync!", ok: true)
             return
         }
-        setStatus("📤 Streaming lossless \(url.lastPathComponent) to \(targetIp)...", ok: true)
-        dataManager.streamFileToPeer(targetIp: targetIp, slotId: targetSlot, fileURL: url) { ok, msg in
-            self.refreshSlots()
-            self.setStatus(msg, ok: ok)
+        setStatus("📤 Streaming lossless \(url.lastPathComponent) to \(peers.joined(separator: ", "))...", ok: true)
+        for targetIp in peers {
+            dataManager.streamFileToPeer(targetIp: targetIp, slotId: targetSlot, fileURL: url) { ok, msg in
+                self.refreshSlots()
+                self.setStatus(msg, ok: ok)
+            }
         }
     }
 
@@ -1318,9 +1324,14 @@ public struct ContentView: View {
             }.resume()
         }
 
-        // 2. Push all filled iPhone slots to both 49210 and 49211
+        // 2. Push all filled iPhone slots (stream real binary files/videos via /sync_file, E2EE text via /sync_slot)
         var pushedCount = 0
         for s in 1...10 {
+            if let fileURL = dataManager.slotFileURL(id: s) {
+                pushedCount += 1
+                dataManager.streamFileToPeer(targetIp: targetIp, slotId: s, fileURL: fileURL) { _, _ in }
+                continue
+            }
             if let text = slotPreviews[s] ?? store.decryptSlot(s), !text.isEmpty {
                 pushedCount += 1
                 for port in [49210, 49211] {
@@ -1384,9 +1395,22 @@ public struct ContentView: View {
                         return
                     }
                     var changed = false
+                    var remoteCleared = Set<Int>()
+                    if let clearedArr = json["cleared_slots"] as? [Int] {
+                        for cId in clearedArr where (1...10).contains(cId) {
+                            remoteCleared.insert(cId)
+                            let existing = self.store.decryptSlot(cId) ?? self.dataManager.loadSlot(id: cId)?.content ?? ""
+                            if !existing.isEmpty {
+                                self.store.clearSlot(cId)
+                                self.dataManager.clearSlot(id: cId)
+                                changed = true
+                            }
+                        }
+                    }
                     for (k, v) in slots {
-                        if let sId = Int(k), (1...10).contains(sId), !v.isEmpty {
-                            let existing = self.store.decryptSlot(sId) ?? ""
+                        if let sId = Int(k), (1...10).contains(sId), !v.isEmpty,
+                           !remoteCleared.contains(sId), !self.dataManager.isSlotCleared(sId) {
+                            let existing = self.store.decryptSlot(sId) ?? self.dataManager.loadSlot(id: sId)?.content ?? ""
                             if existing != v {
                                 _ = self.store.encryptAndStore(slot: sId, text: v)
                                 _ = self.dataManager.saveSlot(id: sId, content: v)

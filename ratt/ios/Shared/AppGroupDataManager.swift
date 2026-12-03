@@ -74,6 +74,49 @@ public class AppGroupDataManager {
     private var pairingPinFailures: Int = 0
     private var authFailuresByIp: [String: [TimeInterval]] = [:]
     private let rateLimitLock = NSLock()
+    private var clearedSlotsSet: Set<Int> = []
+    private let clearedSlotsLock = NSLock()
+
+    public func isSlotCleared(_ id: Int) -> Bool {
+        clearedSlotsLock.lock()
+        defer { clearedSlotsLock.unlock() }
+        return clearedSlotsSet.contains(id)
+    }
+
+    public func markSlotFilled(_ id: Int) {
+        clearedSlotsLock.lock()
+        clearedSlotsSet.remove(id)
+        clearedSlotsLock.unlock()
+    }
+
+    public func getClearedSlots() -> [Int] {
+        clearedSlotsLock.lock()
+        defer { clearedSlotsLock.unlock() }
+        return Array(clearedSlotsSet).sorted()
+    }
+
+    public static func mimeTypeForFileName(_ fileName: String) -> String {
+        switch (fileName as NSString).pathExtension.lowercased() {
+        case "mp4", "m4v": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "mkv": return "video/x-matroska"
+        case "webm": return "video/webm"
+        case "avi": return "video/x-msvideo"
+        case "mp3": return "audio/mpeg"
+        case "m4a", "aac": return "audio/mp4"
+        case "wav": return "audio/wav"
+        case "ogg": return "audio/ogg"
+        case "flac": return "audio/flac"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "svg": return "image/svg+xml"
+        case "pdf": return "application/pdf"
+        case "zip": return "application/zip"
+        default: return "application/octet-stream"
+        }
+    }
 
     /// Derive 256-bit AES-GCM LAN transit key via HKDF-SHA256 matching PC & Android (Zero-Cleartext LAN v2).
     public func deriveLanTransitKey() -> SymmetricKey {
@@ -320,6 +363,7 @@ public class AppGroupDataManager {
         let (isSafe, cleanText) = RattSecurityGuard.sanitizeText(content)
         guard isSafe else { return false }
 
+        markSlotFilled(id)
         KeychainSlotStore.shared.encryptAndStore(slot: id, text: cleanText)
 
         let slotObj = RattSlot(
@@ -387,6 +431,9 @@ public class AppGroupDataManager {
     }
 
     public func clearSlot(id: Int) {
+        clearedSlotsLock.lock()
+        clearedSlotsSet.insert(id)
+        clearedSlotsLock.unlock()
         if let container = groupURL {
             let slotFile = container.appendingPathComponent("slot_\(id).enc")
             if var existing = try? Data(contentsOf: slotFile) {
@@ -455,18 +502,21 @@ public class AppGroupDataManager {
             let digest = SHA256.hash(data: fileData)
             let shaHex = digest.map { String(format: "%02x", $0) }.joined()
             let encodedName = fileName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? fileName
+            let mimeType = Self.mimeTypeForFileName(fileName)
             let token = self.getOrCreateSyncToken()
 
             // Save local lossless copy into Documents/RATT_Files
             let localDest = self.rattFilesDirectory().appendingPathComponent("slot_\(slotId)_\(fileName)")
             try? fileData.write(to: localDest, options: [.atomic])
             UserDefaults.standard.set(localDest.path, forKey: "slot_filepath_\(slotId)")
+            self.markSlotFilled(slotId)
             let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(fileData.count), countStyle: .file)
             _ = self.saveSlot(
                 id: slotId,
                 content: "📎 \(fileName) (\(sizeStr), SHA-256 ✓)",
                 kind: "files",
                 fileName: fileName,
+                mimeType: mimeType,
                 byteSize: fileData.count
             )
 
@@ -477,12 +527,13 @@ public class AppGroupDataManager {
                 group.enter()
                 var req = URLRequest(url: url)
                 req.httpMethod = "POST"
-                req.timeoutInterval = 25.0
+                req.timeoutInterval = 120.0
                 req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                 req.setValue("\(fileData.count)", forHTTPHeaderField: "Content-Length")
                 req.setValue(token, forHTTPHeaderField: "X-RATT-Token")
                 req.setValue("\(slotId)", forHTTPHeaderField: "X-Slot-Id")
                 req.setValue(encodedName, forHTTPHeaderField: "X-File-Name")
+                req.setValue(mimeType, forHTTPHeaderField: "X-Mime-Type")
                 req.setValue("files", forHTTPHeaderField: "X-File-Kind")
                 req.setValue(shaHex, forHTTPHeaderField: "X-SHA256")
                 req.httpBody = fileData
@@ -505,6 +556,9 @@ public class AppGroupDataManager {
     }
 
     public func clearAllSlots() {
+        clearedSlotsLock.lock()
+        for id in 1...10 { clearedSlotsSet.insert(id) }
+        clearedSlotsLock.unlock()
         if let container = groupURL {
             for id in 1...10 {
                 let slotFile = container.appendingPathComponent("slot_\(id).enc")
@@ -516,6 +570,10 @@ public class AppGroupDataManager {
                     }
                 }
                 try? FileManager.default.removeItem(at: slotFile)
+                if let fPath = UserDefaults.standard.string(forKey: "slot_filepath_\(id)") {
+                    try? FileManager.default.removeItem(atPath: fPath)
+                    UserDefaults.standard.removeObject(forKey: "slot_filepath_\(id)")
+                }
             }
         }
         KeychainSlotStore.shared.clearAllSlots()
@@ -911,12 +969,51 @@ public class AppGroupDataManager {
             return
         }
 
+        if headerBlock.contains("download_slot") {
+            var targetSlot = 1
+            if let range = headerBlock.range(of: "slot=") {
+                let after = headerBlock[range.upperBound...]
+                let digits = after.prefix { $0.isNumber }
+                if let n = Int(digits), (1...10).contains(n) { targetSlot = n }
+            }
+            if let fURL = self.slotFileURL(id: targetSlot),
+               let fileData = try? Data(contentsOf: fURL), !fileData.isEmpty {
+                let shaHex = SHA256.hash(data: fileData).map { String(format: "%02x", $0) }.joined()
+                let mime = Self.mimeTypeForFileName(fURL.lastPathComponent)
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nX-SHA256: \(shaHex)\r\nConnection: close\r\nContent-Length: \(fileData.count)\r\n\r\n"
+                var out = Data(hdr.utf8)
+                out.append(fileData)
+                conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+                return
+            } else {
+                let nf = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 31\r\n\r\n{\"status\":\"error\",\"error\":\"404\"}"
+                conn.send(content: Data(nf.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
+        }
+
         if headerBlock.contains("get_all_slots") {
             var slotsDict: [String: String] = [:]
+            var fileSlotsDict: [String: [String: Any]] = [:]
             for idx in 1...10 {
                 slotsDict["\(idx)"] = self.loadSlot(id: idx)?.content ?? ""
+                if let fURL = self.slotFileURL(id: idx) {
+                    let fname = fURL.lastPathComponent
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: fURL.path)
+                    let fsize = (attrs?[.size] as? Int) ?? 0
+                    fileSlotsDict["\(idx)"] = [
+                        "file_name": fname,
+                        "mime": Self.mimeTypeForFileName(fname),
+                        "byte_size": fsize
+                    ]
+                }
             }
-            let respObj: [String: Any] = ["status": "ok", "slots": slotsDict]
+            let respObj: [String: Any] = [
+                "status": "ok",
+                "slots": slotsDict,
+                "file_slots": fileSlotsDict,
+                "cleared_slots": self.getClearedSlots()
+            ]
             if let respData = self.encryptLanPayload(respObj) {
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: \(respData.count)\r\n\r\n"
                 var out = Data(header.utf8)

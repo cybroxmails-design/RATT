@@ -83,8 +83,14 @@ class MainActivity : Activity() {
                                 put("timestamp", System.currentTimeMillis() / 1000L)
                                 put("nonce", java.util.UUID.randomUUID().toString())
                             }
+                            val lanKey = SlotRepository.deriveLanTransitKey(context)
+                            val enc = try {
+                                SlotRepository.encryptTransitFrame(json, lanKey)
+                            } finally {
+                                java.util.Arrays.fill(lanKey, 0.toByte())
+                            }
                             val out = conn.outputStream
-                            out.write(json.toString().toByteArray(Charsets.UTF_8))
+                            out.write(enc.toString().toByteArray(Charsets.UTF_8))
                             out.flush()
                             out.close()
                             conn.responseCode
@@ -144,8 +150,14 @@ class MainActivity : Activity() {
                             put("timestamp", System.currentTimeMillis() / 1000L)
                             put("nonce", java.util.UUID.randomUUID().toString())
                         }
+                        val lanKey = SlotRepository.deriveLanTransitKey(context)
+                        val enc = try {
+                            SlotRepository.encryptTransitFrame(json, lanKey)
+                        } finally {
+                            java.util.Arrays.fill(lanKey, 0.toByte())
+                        }
                         val out = conn.outputStream
-                        out.write(json.toString().toByteArray(Charsets.UTF_8))
+                        out.write(enc.toString().toByteArray(Charsets.UTF_8))
                         out.flush()
                         out.close()
                         conn.responseCode
@@ -185,8 +197,14 @@ class MainActivity : Activity() {
                             put("timestamp", System.currentTimeMillis() / 1000L)
                             put("nonce", java.util.UUID.randomUUID().toString())
                         }
+                        val lanKey = SlotRepository.deriveLanTransitKey(context)
+                        val enc = try {
+                            SlotRepository.encryptTransitFrame(json, lanKey)
+                        } finally {
+                            java.util.Arrays.fill(lanKey, 0.toByte())
+                        }
                         val out = conn.outputStream
-                        out.write(json.toString().toByteArray(Charsets.UTF_8))
+                        out.write(enc.toString().toByteArray(Charsets.UTF_8))
                         out.flush()
                         out.close()
                         conn.responseCode
@@ -1411,7 +1429,7 @@ class MainActivity : Activity() {
                             conn.requestMethod = "POST"
                             conn.doOutput = true
                             conn.connectTimeout = 5000
-                            conn.readTimeout = 25000
+                            conn.readTimeout = 120000
                             conn.setFixedLengthStreamingMode(fileBytes.size)
                             conn.setRequestProperty("Content-Type", "application/octet-stream")
                             conn.setRequestProperty("X-RATT-Token", token)
@@ -1579,7 +1597,23 @@ class MainActivity : Activity() {
                         }
                         val slotsObj = json.optJSONObject("slots")
                         val fileSlotsObj = json.optJSONObject("file_slots")
+                        val clearedArr = json.optJSONArray("cleared_slots")
+                        val remoteCleared = mutableSetOf<Int>()
+                        if (clearedArr != null) {
+                            for (ci in 0 until clearedArr.length()) {
+                                val cId = clearedArr.optInt(ci, -1)
+                                if (cId in 1..10) {
+                                    remoteCleared.add(cId)
+                                    if (SlotRepository.getSlotContent(cId).isNotEmpty()) {
+                                        SlotRepository.clear(cId)
+                                        FloatingAssistService.activeInstance?.onSlotClearedBroadcast(cId)
+                                        onSlotCleared(cId)
+                                    }
+                                }
+                            }
+                        }
                         for (slotId in 1..10) {
+                            if (remoteCleared.contains(slotId)) continue
                             val fileMeta = fileSlotsObj?.optJSONObject(slotId.toString())
                             if (fileMeta != null) {
                                 // Download lossless raw binary file from GET /download_slot?slot=N
@@ -1588,7 +1622,7 @@ class MainActivity : Activity() {
                                     val dlConn = dlUrl.openConnection() as HttpURLConnection
                                     dlConn.requestMethod = "GET"
                                     dlConn.connectTimeout = 5000
-                                    dlConn.readTimeout = 60000
+                                    dlConn.readTimeout = 120000
                                     dlConn.setRequestProperty("X-RATT-Token", token)
                                     if (dlConn.responseCode in 200..299) {
                                         val rawName = fileMeta.optString("file_name", "slot_${slotId}.bin")

@@ -580,31 +580,32 @@ class AndroidBridgePlatform(BasePlatform):
 
         self._send_encrypted_over_lan(packet, timeout=0.05)
         
-        # Real-time HTTP broadcast to Phone's RattHttpSyncServer
+        # Real-time HTTP broadcast to BOTH Android (49210) and iOS (49211)
         target_ip = get_paired_android_ip()
         if target_ip and target_ip not in ("127.0.0.1", "localhost"):
             def _http_clear():
-                try:
-                    payload = json.dumps(encrypt_lan_payload({
-                        "action": "CLEAR_SLOT",
-                        "slot_id": slot_num,
-                        "timestamp": time.time(),
-                        "nonce": secrets.token_hex(12),
-                    }, get_pc_sync_token())).encode("utf-8")
-                    req = urllib.request.Request(
-                        f"http://{target_ip}:49210/clear_slot",
-                        data=payload,
-                        headers={
-                            "Content-Type": "application/json",
-                            "User-Agent": "RATT-PC",
-                            "X-RATT-Token": get_pc_sync_token(),
-                        },
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=1.0) as _:
+                for port, path in ((49210, "/clear_slot"), (49211, "/sync_slot")):
+                    try:
+                        payload = json.dumps(encrypt_lan_payload({
+                            "action": "CLEAR_SLOT",
+                            "slot_id": slot_num,
+                            "timestamp": time.time(),
+                            "nonce": secrets.token_hex(12),
+                        }, get_pc_sync_token())).encode("utf-8")
+                        req = urllib.request.Request(
+                            f"http://{target_ip}:{port}{path}",
+                            data=payload,
+                            headers={
+                                "Content-Type": "application/json",
+                                "User-Agent": "RATT-PC",
+                                "X-RATT-Token": get_pc_sync_token(),
+                            },
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req, timeout=1.5) as _:
+                            pass
+                    except Exception:
                         pass
-                except Exception:
-                    pass
             import threading
             threading.Thread(target=_http_clear, daemon=True).start()
 
@@ -627,30 +628,31 @@ class AndroidBridgePlatform(BasePlatform):
 
         self._send_encrypted_over_lan(packet, timeout=0.05)
 
-        # Real-time HTTP broadcast to Phone's RattHttpSyncServer
+        # Real-time HTTP broadcast to BOTH Android (49210) and iOS (49211)
         target_ip = get_paired_android_ip()
         if target_ip and target_ip not in ("127.0.0.1", "localhost"):
             def _http_clear_all():
-                try:
-                    payload = json.dumps(encrypt_lan_payload({
-                        "action": "CLEAR_ALL",
-                        "timestamp": time.time(),
-                        "nonce": secrets.token_hex(12),
-                    }, get_pc_sync_token())).encode("utf-8")
-                    req = urllib.request.Request(
-                        f"http://{target_ip}:49210/clear_all",
-                        data=payload,
-                        headers={
-                            "Content-Type": "application/json",
-                            "User-Agent": "RATT-PC",
-                            "X-RATT-Token": get_pc_sync_token(),
-                        },
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=1.0) as _:
+                for port, path in ((49210, "/clear_all"), (49211, "/sync_slot")):
+                    try:
+                        payload = json.dumps(encrypt_lan_payload({
+                            "action": "CLEAR_ALL",
+                            "timestamp": time.time(),
+                            "nonce": secrets.token_hex(12),
+                        }, get_pc_sync_token())).encode("utf-8")
+                        req = urllib.request.Request(
+                            f"http://{target_ip}:{port}{path}",
+                            data=payload,
+                            headers={
+                                "Content-Type": "application/json",
+                                "User-Agent": "RATT-PC",
+                                "X-RATT-Token": get_pc_sync_token(),
+                            },
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req, timeout=1.5) as _:
+                            pass
+                    except Exception:
                         pass
-                except Exception:
-                    pass
             import threading
             threading.Thread(target=_http_clear_all, daemon=True).start()
 

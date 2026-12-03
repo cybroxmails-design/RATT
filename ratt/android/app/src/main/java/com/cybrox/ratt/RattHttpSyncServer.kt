@@ -271,10 +271,23 @@ object RattHttpSyncServer {
 
     private fun buildAllSlotsJson(): JSONObject {
         val slotsObj = JSONObject()
+        val fileSlotsObj = JSONObject()
         val clearedArr = org.json.JSONArray()
         for (i in 1..10) {
             val content = SlotRepository.getSlotContent(i)
             slotsObj.put(i.toString(), content)
+            val fPath = SlotRepository.slotFilePaths[i]
+            if (!fPath.isNullOrEmpty()) {
+                val f = java.io.File(fPath)
+                if (f.exists() && f.isFile) {
+                    val meta = JSONObject().apply {
+                        put("file_name", SlotRepository.slotFileNames[i] ?: f.name)
+                        put("mime", SlotRepository.slotMimeTypes[i] ?: "application/octet-stream")
+                        put("byte_size", f.length())
+                    }
+                    fileSlotsObj.put(i.toString(), meta)
+                }
+            }
             // Only report slots explicitly cleared by the user (NEVER empty untouched slots!)
             if (SlotRepository.clearedSlots.contains(i)) {
                 clearedArr.put(i)
@@ -283,6 +296,7 @@ object RattHttpSyncServer {
         return JSONObject().apply {
             put("status", "ok")
             put("slots", slotsObj)
+            put("file_slots", fileSlotsObj)
             put("cleared_slots", clearedArr)
         }
     }
@@ -336,7 +350,7 @@ object RattHttpSyncServer {
                         client.close()
                         return@thread
                     }
-                    client.soTimeout = 60000
+                    client.soTimeout = 120000
                     handleStreamingFileUpload(client, input, headers, appContext)
                     client.close()
                     return@thread
