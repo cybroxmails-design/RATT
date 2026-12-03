@@ -22,7 +22,7 @@ jobs:
         cd ratt/ios
         python3 create_xcode_project.py
 
-    - name: Build and Archive iOS App & Keyboard Extension
+    - name: Build and Archive iOS App
       run: |
         xcodebuild archive \
           -project ratt/ios/Ratt.xcodeproj \

@@ -10,7 +10,7 @@ import AppIntents
 
 @available(iOS 16.0, *)
 struct RattSlotEntity: AppEntity {
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "RATT Slot")
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "RATT Slot"
     static var defaultQuery = RattSlotEntityQuery()
 
     let id: Int
@@ -18,8 +18,8 @@ struct RattSlotEntity: AppEntity {
 
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(
-            title: LocalizedStringResource(stringLiteral: "Slot #\(id)"),
-            subtitle: LocalizedStringResource(stringLiteral: preview)
+            title: "Slot #\(id)",
+            subtitle: "\(preview)"
         )
     }
 }
@@ -63,17 +63,14 @@ struct PasteFromRattIntent: AppIntent {
     var slot: RattSlotEntity?
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let chosen: RattSlotEntity
-        if let provided = slot {
-            chosen = provided
-        } else {
+        guard let chosen = slot else {
             let filled = RattSlotEntityQuery.loadFilledSlots()
             guard !filled.isEmpty else {
                 return .result(
                     dialog: IntentDialog("No RATT slots contain data yet. Open RATT to save text into a slot.")
                 )
             }
-            chosen = try await $slot.requestDisambiguation(
+            throw $slot.needsDisambiguationError(
                 among: filled,
                 dialog: IntentDialog("Choose a RATT slot to paste:")
             )
