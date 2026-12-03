@@ -70,14 +70,14 @@ def _file_sha256(path):
 def install(name):
     """Return the installed Program Files path when present, or copy `assets\\<name>`
     into the per-user native directory."""
-    prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-    pf_candidate = os.path.join(prog_files, "RATT", name)
-    if os.path.exists(pf_candidate):
-        return pf_candidate
     if getattr(sys, "frozen", False):
         exe_candidate = os.path.join(os.path.dirname(sys.executable), name)
         if os.path.exists(exe_candidate):
             return exe_candidate
+        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pf_candidate = os.path.join(prog_files, "RATT", name)
+        if os.path.exists(pf_candidate):
+            return pf_candidate
 
     source = os.path.join(assets_dir(), name)
     with open(source, "rb") as f:

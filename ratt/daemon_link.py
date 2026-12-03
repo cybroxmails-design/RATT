@@ -133,15 +133,42 @@ def send_keys_directly(combo):
 # ---- the link ---------------------------------------------------------------------
 
 class FallbackHotkeyEngine:
-    """Zero-keylogger pure-Python Win32 RegisterHotKey fallback engine (no WH_KEYBOARD_LL)."""
+    """Zero-keylogger pure-Python Win32 RegisterHotKey fallback engine (no WH_KEYBOARD_LL).
+
+    Mirrors ratt_daemon.c: registers Ctrl+C, Ctrl+X, Ctrl+V (when slots are filled),
+    Ctrl+Shift+R, Ctrl+Alt+P, and temporary digit hotkeys 0-9 (top row + numpad, with
+    or without Ctrl held) during active chords and the 1-second Ctrl+V paste delay.
+    """
+
+    _ID_COPY = 9003
+    _ID_CUT = 9004
+    _ID_PASTE = 9005
+    _ID_POPUP = 9001
+    _ID_TOGGLE = 9002
+    _ID_DIGIT_BASE = 9100
+
+    _WM_HOTKEY = 0x0312
+    _WM_TIMER = 0x0113
+    _WM_QUIT = 0x0012
+    _WM_SYNC = 0x8001       # WM_APP + 1: refresh Ctrl+V / enabled registration
+
+    _TIMER_CHORD = 1
+    _TIMER_GAP = 2
+    _TIMER_REARM = 3
 
     def __init__(self, app):
         self.app = app
         self._running = False
         self._thread = None
         self._thread_id = None
+        self._hwnd = None
         self._lock = threading.RLock()
         self._ignore_until = 0.0
+        self._chord_action = None
+        self._digits = ""
+        self._digit_hotkeys_on = False
+        self._rearm_pending = False
+        self._registered = set()
 
     def start(self):
         if self._running or not _IS_WIN:
@@ -149,138 +176,244 @@ class FallbackHotkeyEngine:
         self._running = True
         self._thread = threading.Thread(target=self._run_loop, daemon=True, name="RattRegisterHotKeyFallback")
         self._thread.start()
-        native.log("daemon", "Win32 RegisterHotKey fallback engine active (zero WH_KEYBOARD_LL)")
+        native.log("daemon", "Win32 RegisterHotKey fallback engine active (full chord + 1s paste delay, zero WH_KEYBOARD_LL)")
+
+    def sync_state(self):
+        """Notify the hotkey thread to refresh Ctrl+C/X/V registrations."""
+        if _IS_WIN and self._running and self._hwnd:
+            try:
+                ctypes.WinDLL("user32", use_last_error=True).PostMessageW(self._hwnd, self._WM_SYNC, 0, 0)
+            except Exception:
+                pass
+
+    def _has_filled_slots(self) -> bool:
+        try:
+            return bool(self.app.clipboard_manager.get_all_slots())
+        except Exception:
+            return False
+
+    def _filled_slot_continues(self, n: int) -> bool:
+        try:
+            filled = set(self.app.clipboard_manager.get_all_slots())
+        except Exception:
+            return False
+        max_slots = config.max_slots
+        scale = 10
+        for _ in range(5):
+            lo = n * scale
+            if lo > max_slots:
+                break
+            hi = min(lo + scale - 1, max_slots)
+            if any(lo <= s <= hi for s in filled):
+                return True
+            scale *= 10
+        return False
 
     def _run_loop(self):
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._thread_id = kernel32.GetCurrentThreadId()
+
         MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x4000
-        WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
-        ID_POPUP, ID_TOGGLE = 9001, 9002
-        user32.RegisterHotKey(None, ID_POPUP, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("R"))
-        user32.RegisterHotKey(None, ID_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("P"))
+        HWND_MESSAGE = ctypes.c_void_p(-3)
+
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+        ]
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+        user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+        user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+
+        hwnd = user32.CreateWindowExW(0, "STATIC", "RATTFallbackHK", 0, 0, 0, 0, 0, HWND_MESSAGE, None, None, None)
+        self._hwnd = hwnd
+        self._registered.clear()
+        self._digit_hotkeys_on = False
+        self._rearm_pending = False
+
+        def reg(hk_id, mods, vk):
+            if hk_id in self._registered:
+                return
+            if user32.RegisterHotKey(hwnd, hk_id, mods | MOD_NOREPEAT, vk):
+                self._registered.add(hk_id)
+
+        def unreg(hk_id):
+            if hk_id not in self._registered:
+                return
+            user32.UnregisterHotKey(hwnd, hk_id)
+            self._registered.discard(hk_id)
+
+        def set_digits(on):
+            if on == self._digit_hotkeys_on:
+                return
+            for d in range(10):
+                for k, vk in enumerate((ord("0") + d, 0x60 + d)):  # top row + VK_NUMPAD0..9
+                    for c in (0, 1):
+                        hk_id = self._ID_DIGIT_BASE + d * 4 + k * 2 + c
+                        mods = MOD_CONTROL if c else 0
+                        if on:
+                            user32.RegisterHotKey(hwnd, hk_id, mods | MOD_NOREPEAT, vk)
+                        else:
+                            user32.UnregisterHotKey(hwnd, hk_id)
+            self._digit_hotkeys_on = on
+
+        def apply_hotkeys():
+            active = bool(config.user.is_logged_in and config.enabled)
+            want_ctrl = active and not self._rearm_pending
+            if want_ctrl:
+                reg(self._ID_COPY, MOD_CONTROL, ord("C"))
+                reg(self._ID_CUT, MOD_CONTROL, ord("X"))
+            else:
+                unreg(self._ID_COPY)
+                unreg(self._ID_CUT)
+
+            if want_ctrl and self._has_filled_slots():
+                reg(self._ID_PASTE, MOD_CONTROL, ord("V"))
+            else:
+                unreg(self._ID_PASTE)
+
+            if active:
+                reg(self._ID_POPUP, MOD_CONTROL | MOD_SHIFT, ord("R"))
+            else:
+                unreg(self._ID_POPUP)
+
+            reg(self._ID_TOGGLE, MOD_CONTROL | MOD_ALT, ord("P"))
+
+        def chord_end():
+            user32.KillTimer(hwnd, self._TIMER_CHORD)
+            user32.KillTimer(hwnd, self._TIMER_GAP)
+            set_digits(False)
+            self._chord_action = None
+            self._digits = ""
+
+        def inject_and_rearm(combo):
+            self._rearm_pending = True
+            apply_hotkeys()
+            send_keys_directly(combo)
+            user32.SetTimer(hwnd, self._TIMER_REARM, 120, None)
+
+        def chord_begin(action, timeout_ms):
+            chord_end()
+            self._chord_action = action
+            self._digits = ""
+            set_digits(True)
+            user32.SetTimer(hwnd, self._TIMER_CHORD, max(100, int(timeout_ms)), None)
+
+        def chord_run(slot_num):
+            action = self._chord_action
+            chord_end()
+            if action:
+                self.app.queue_action(f"hotkey-{action}", [str(slot_num)])
+
+        def chord_invalid():
+            was_paste = (self._chord_action == "paste")
+            chord_end()
+            if was_paste:
+                inject_and_rearm("ctrl+v")
+
+        def on_digit(d):
+            if not self._chord_action:
+                return
+            user32.KillTimer(hwnd, self._TIMER_CHORD)
+            user32.KillTimer(hwnd, self._TIMER_GAP)
+
+            if not self._digits and d == 0:
+                if config.max_slots >= 10:
+                    chord_run(10)
+                else:
+                    chord_invalid()
+                return
+
+            self._digits += str(d)
+            max_slots = config.max_slots
+            try:
+                n = int(self._digits)
+            except ValueError:
+                chord_invalid()
+                return
+
+            if n < 1 or n > max_slots:
+                chord_invalid()
+                return
+
+            can_grow = (n * 10 <= max_slots) and (len(self._digits) < len(str(max_slots)))
+            if can_grow and self._chord_action == "paste":
+                can_grow = self._filled_slot_continues(n)
+
+            if can_grow:
+                user32.SetTimer(hwnd, self._TIMER_GAP, max(50, int(config.DIGIT_GAP * 1000)), None)
+            else:
+                chord_run(n)
+
+        apply_hotkeys()
         msg = wintypes.MSG()
         try:
             while self._running and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == WM_QUIT:
+                if msg.message == self._WM_QUIT:
                     break
-                if msg.message == WM_HOTKEY and time.time() >= self._ignore_until:
-                    if msg.wParam == ID_POPUP:
-                        self.app.queue_action("popup", [])
-                    elif msg.wParam == ID_TOGGLE:
+                if msg.message == self._WM_SYNC:
+                    if not (config.user.is_logged_in and config.enabled):
+                        chord_end()
+                    apply_hotkeys()
+                elif msg.message == self._WM_TIMER:
+                    tid = msg.wParam
+                    if tid == self._TIMER_CHORD:
+                        was_paste = (self._chord_action == "paste" and not self._digits)
+                        chord_end()
+                        if was_paste:
+                            inject_and_rearm("ctrl+v")
+                    elif tid == self._TIMER_GAP:
+                        user32.KillTimer(hwnd, self._TIMER_GAP)
+                        if self._chord_action and self._digits:
+                            chord_run(int(self._digits))
+                    elif tid == self._TIMER_REARM:
+                        user32.KillTimer(hwnd, self._TIMER_REARM)
+                        self._rearm_pending = False
+                        apply_hotkeys()
+                elif msg.message == self._WM_HOTKEY and time.time() >= self._ignore_until:
+                    hk_id = msg.wParam
+                    if hk_id == self._ID_TOGGLE:
+                        chord_end()
                         self.app.queue_action("toggle-enabled", [])
+                    elif not config.enabled:
+                        continue
+                    elif hk_id == self._ID_POPUP:
+                        self.app.queue_action("popup", [])
+                    elif hk_id == self._ID_COPY:
+                        inject_and_rearm("ctrl+c")
+                        chord_begin("copy", int(config.CHORD_TIMEOUT * 1000))
+                    elif hk_id == self._ID_CUT:
+                        inject_and_rearm("ctrl+x")
+                        chord_begin("cut", int(config.CHORD_TIMEOUT * 1000))
+                    elif hk_id == self._ID_PASTE:
+                        chord_begin("paste", int(config.PASTE_SLOT_DELAY * 1000))
+                    elif self._ID_DIGIT_BASE <= hk_id < self._ID_DIGIT_BASE + 40:
+                        on_digit((hk_id - self._ID_DIGIT_BASE) // 4)
         except Exception:
             pass
         finally:
-            user32.UnregisterHotKey(None, ID_POPUP)
-            user32.UnregisterHotKey(None, ID_TOGGLE)
+            chord_end()
+            for hk_id in list(self._registered):
+                user32.UnregisterHotKey(hwnd, hk_id)
+            self._registered.clear()
+            if hwnd:
+                user32.DestroyWindow(hwnd)
+            self._hwnd = None
 
     def stop(self):
         self._running = False
         if _IS_WIN and self._thread_id:
             try:
-                ctypes.WinDLL("user32", use_last_error=True).PostThreadMessageW(self._thread_id, 0x0012, 0, 0)
+                ctypes.WinDLL("user32", use_last_error=True).PostThreadMessageW(self._thread_id, self._WM_QUIT, 0, 0)
             except Exception:
                 pass
 
     def ignore_for(self, seconds: float):
         self._ignore_until = time.time() + seconds
-
-    def _on_key_press(self, event):
-        if not self._running or time.time() < self._ignore_until or not config.enabled:
-            return
-
-        name = event.name.lower() if event.name else ""
-
-        # Digits while a chord is active build the slot number
-        if self._chord_action and name in ('0', '1', '2', '3', '4', '5', '6', '7', '8', '9'):
-            self._on_digit(name)
-            return
-
-        # Detect Ctrl+C, Ctrl+X, Ctrl+V
-        try:
-            import keyboard
-            ctrl = keyboard.is_pressed('ctrl')
-            shift = keyboard.is_pressed('shift')
-            alt = keyboard.is_pressed('alt')
-
-            if ctrl and not shift and not alt:
-                if name == 'c':
-                    self._start_chord('copy')
-                elif name == 'x':
-                    self._start_chord('cut')
-                elif name == 'v':
-                    self._start_chord('paste')
-        except Exception:
-            pass
-
-    def _start_chord(self, action: str):
-        with self._lock:
-            self._cancel_chord()
-            self._chord_action = action
-            self._digits = ""
-            timeout = config.CHORD_TIMEOUT if action != 'paste' else config.PASTE_SLOT_DELAY
-            self._chord_timer = threading.Timer(timeout, self._cancel_chord)
-            self._chord_timer.daemon = True
-            self._chord_timer.start()
-
-    def _on_digit(self, d: str):
-        with self._lock:
-            if self._chord_timer:
-                self._chord_timer.cancel()
-                self._chord_timer = None
-            if self._digit_timer:
-                self._digit_timer.cancel()
-                self._digit_timer = None
-
-            if not self._digits and d == '0':
-                self._execute_chord(10)
-                return
-
-            self._digits += d
-            max_slots = config.max_slots
-            try:
-                n = int(self._digits)
-            except ValueError:
-                self._cancel_chord()
-                return
-
-            if n < 1 or n > max_slots:
-                self._cancel_chord()
-                return
-
-            can_grow = (n * 10 <= max_slots) and len(self._digits) < len(str(max_slots))
-            if not can_grow:
-                self._execute_chord(n)
-            else:
-                self._digit_timer = threading.Timer(config.DIGIT_GAP, self._finish_digits)
-                self._digit_timer.daemon = True
-                self._digit_timer.start()
-
-    def _finish_digits(self):
-        with self._lock:
-            if self._chord_action and self._digits:
-                self._execute_chord(int(self._digits))
-
-    def _execute_chord(self, slot_num: int):
-        with self._lock:
-            action = self._chord_action
-            self._cancel_chord()
-
-        if action:
-            self.app.queue_action(f"hotkey-{action}", [str(slot_num)])
-
-    def _cancel_chord(self):
-        with self._lock:
-            self._chord_action = None
-            self._digits = ""
-            if self._chord_timer:
-                self._chord_timer.cancel()
-                self._chord_timer = None
-            if self._digit_timer:
-                self._digit_timer.cancel()
-                self._digit_timer = None
 
 
 class DaemonLink:
@@ -322,8 +455,11 @@ class DaemonLink:
             self._start()
 
         if not self._is_native_active():
-            if self._fallback and not self._fallback._running and config.enabled:
-                self._fallback.start()
+            if self._fallback:
+                if not self._fallback._running and config.enabled:
+                    self._fallback.start()
+                elif self._fallback._running:
+                    self._fallback.sync_state()
         else:
             if self._fallback and self._fallback._running:
                 self._fallback.stop()
@@ -508,7 +644,10 @@ class DaemonLink:
         self._sync_state()
         if hasattr(self, "_fallback") and self._fallback:
             if config.enabled and not self._is_native_active():
-                self._fallback.start()
+                if not self._fallback._running:
+                    self._fallback.start()
+                else:
+                    self._fallback.sync_state()
             else:
                 self._fallback.stop()
 
