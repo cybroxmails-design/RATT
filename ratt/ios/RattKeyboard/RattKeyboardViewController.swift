@@ -417,6 +417,9 @@ class RattKeyboardViewController: UIInputViewController {
         }
 
         slotOverlayContainer.isHidden = !isShowingSlotList
+        if isShowingSlotList {
+            view.bringSubviewToFront(slotOverlayContainer)
+        }
         keysContainer.isHidden = false
 
         guard isShowingSlotList else { return }
@@ -548,7 +551,7 @@ class RattKeyboardViewController: UIInputViewController {
             URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
                 guard let self = self,
                       let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let json = self.dataManager.decryptLanPayload(data) ?? (try? JSONSerialization.jsonObject(with: data) as? [String: Any]),
                       let slots = json["slots"] as? [String: String] else {
                     return
                 }

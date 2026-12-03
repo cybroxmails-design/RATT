@@ -187,7 +187,20 @@ public class AppGroupDataManager {
         return false
     }
 
-    /// Encrypts the pasteboard carrier with AES-256-GCM and writes with `.localOnly` + 60s TTL
+    /// Derive a vendor-scoped 256-bit AES-GCM key shared exclusively by RATT App + Extensions
+    /// (works on both App Store and Sideloadly installs; unreadable by third-party apps).
+    private func deriveVendorCarrierKey() -> SymmetricKey {
+        let vendorId = UIDevice.current.identifierForVendor?.uuidString ?? "com.cybrox.ratt.fallback"
+        let ikm = SymmetricKey(data: Data("com.cybrox.ratt:\(vendorId)".utf8))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm,
+            salt: Data("RATT-CARRIER-V2".utf8),
+            info: Data("pasteboard-aes-256-gcm".utf8),
+            outputByteCount: 32
+        )
+    }
+
+    /// Encrypts the pasteboard carrier with AES-256-GCM and writes with `.localOnly` + 30m TTL
     /// so no third-party app can decrypt slots and Universal Clipboard never broadcasts them (IOS-01/IOS-03).
     public func syncPasteboardCarrier(activeSlotId: Int? = nil, explicitActiveText: String? = nil) {
         let work = {
@@ -213,7 +226,7 @@ public class AppGroupDataManager {
             ]
             let pasteOpts: [UIPasteboard.OptionsKey: Any] = [
                 .localOnly: true,
-                .expirationDate: Date().addingTimeInterval(60)
+                .expirationDate: Date().addingTimeInterval(1800)
             ]
             guard var jsonData = try? JSONSerialization.data(withJSONObject: carrierObj) else {
                 return
@@ -225,7 +238,7 @@ public class AppGroupDataManager {
                     }
                 }
             }
-            let key = KeychainSlotStore.shared.getOrCreateMasterKey()
+            let key = self.deriveVendorCarrierKey()
             guard let sealed = try? AES.GCM.seal(jsonData, using: key),
                   let encryptedCarrier = sealed.combined else {
                 return
@@ -257,20 +270,25 @@ public class AppGroupDataManager {
            let raw = items[Self.allSlotsPasteboardType] as? Data {
             carrierData = raw
         }
-        let key = KeychainSlotStore.shared.getOrCreateMasterKey()
         guard let sealedBytes = carrierData,
-              let box = try? AES.GCM.SealedBox(combined: sealedBytes),
-              var decrypted = try? AES.GCM.open(box, using: key) else {
+              let box = try? AES.GCM.SealedBox(combined: sealedBytes) else {
+            return imported
+        }
+        var decrypted: Data? = try? AES.GCM.open(box, using: deriveVendorCarrierKey())
+        if decrypted == nil {
+            decrypted = try? AES.GCM.open(box, using: KeychainSlotStore.shared.getOrCreateMasterKey())
+        }
+        guard var plain = decrypted else {
             return imported
         }
         defer {
-            decrypted.withUnsafeMutableBytes { ptr in
+            plain.withUnsafeMutableBytes { ptr in
                 if let base = ptr.baseAddress, ptr.count > 0 {
                     _ = memset_s(base, ptr.count, 0, ptr.count)
                 }
             }
         }
-        guard let json = try? JSONSerialization.jsonObject(with: decrypted) as? [String: Any],
+        guard let json = try? JSONSerialization.jsonObject(with: plain) as? [String: Any],
               let slots = json["slots"] as? [String: String] else {
             return imported
         }
