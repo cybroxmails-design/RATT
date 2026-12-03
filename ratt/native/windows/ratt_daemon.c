@@ -76,7 +76,7 @@ static void data_path(wchar_t *out, size_t n, const wchar_t *file)
 {
     wchar_t base[MAX_PATH];
     DWORD len = GetEnvironmentVariableW(L"APPDATA", base, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH) wcscpy(base, L".");
+    if (len == 0 || len >= MAX_PATH) { wcsncpy(base, L".", MAX_PATH - 1); base[MAX_PATH - 1] = 0; }
     _snwprintf(out, n, L"%ls\\RATT\\%ls", base, file);
     out[n - 1] = 0;
 }

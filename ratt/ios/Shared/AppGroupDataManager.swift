@@ -63,15 +63,130 @@ public class AppGroupDataManager {
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
     }()
     private let syncTokenAccount = "com.cybrox.ratt.synctoken.v2"
-    private let replayWindowSeconds: TimeInterval = 86400.0
+    private let replayWindowSeconds: TimeInterval = 120.0
     private var seenNonces: [String: TimeInterval] = [:]
     private let nonceLock = NSLock()
     private var listeners: [UInt16: NWListener] = [:]
+    private var activePairingPin: String?
+    private var activePairingPinExpires: TimeInterval = 0
+    private var pairingPinFailures: Int = 0
+    private var authFailuresByIp: [String: [TimeInterval]] = [:]
+    private let rateLimitLock = NSLock()
+
+    /// Derive 256-bit AES-GCM LAN transit key via HKDF-SHA256 matching PC & Android (Zero-Cleartext LAN v2).
+    public func deriveLanTransitKey() -> SymmetricKey {
+        let ikm = SymmetricKey(data: Data(getOrCreateSyncToken().utf8))
+        let salt = Data("RATT-LAN-TRANSIT-V2".utf8)
+        let info = Data("aes-256-gcm".utf8)
+        return HKDF<SHA256>.deriveKey(inputKeyMaterial: ikm, salt: salt, info: info, outputByteCount: 32)
+    }
+
+    public func encryptLanPayload(_ payload: [String: Any]) -> Data? {
+        var enriched = payload
+        enriched["timestamp"] = Date().timeIntervalSince1970
+        enriched["nonce"] = UUID().uuidString
+        guard var plain = try? JSONSerialization.data(withJSONObject: enriched) else { return nil }
+        defer {
+            plain.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress, ptr.count > 0 { _ = memset_s(base, ptr.count, 0, ptr.count) }
+            }
+        }
+        let key = deriveLanTransitKey()
+        guard let sealed = try? AES.GCM.seal(plain, using: key, authenticating: Data("RATT-LAN-V2".utf8)) else {
+            return nil
+        }
+        let env: [String: Any] = [
+            "alg": "AES-256-GCM",
+            "v": 2,
+            "iv": Data(sealed.nonce).base64EncodedString(),
+            "ct": sealed.ciphertext.base64EncodedString(),
+            "tag": sealed.tag.base64EncodedString()
+        ]
+        return try? JSONSerialization.data(withJSONObject: env)
+    }
+
+    public func decryptLanPayload(_ bodyData: Data) -> [String: Any]? {
+        guard let env = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
+              (env["alg"] as? String) == "AES-256-GCM",
+              let ivB64 = env["iv"] as? String, let ivData = Data(base64Encoded: ivB64),
+              let ctB64 = env["ct"] as? String, let ctData = Data(base64Encoded: ctB64),
+              let tagB64 = env["tag"] as? String, let tagData = Data(base64Encoded: tagB64),
+              let nonce = try? AES.GCM.Nonce(data: ivData),
+              let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ctData, tag: tagData),
+              var plain = try? AES.GCM.open(box, using: deriveLanTransitKey(), authenticating: Data("RATT-LAN-V2".utf8)) else {
+            return nil
+        }
+        defer {
+            plain.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress, ptr.count > 0 { _ = memset_s(base, ptr.count, 0, ptr.count) }
+            }
+        }
+        return try? JSONSerialization.jsonObject(with: plain) as? [String: Any]
+    }
+
+    private func isRateLimited(_ ip: String?) -> Bool {
+        guard let ip = ip, !ip.isEmpty else { return false }
+        let now = Date().timeIntervalSince1970
+        rateLimitLock.lock()
+        defer { rateLimitLock.unlock() }
+        let recent = (authFailuresByIp[ip] ?? []).filter { now - $0 < 300.0 }
+        authFailuresByIp[ip] = recent
+        return recent.count >= 10
+    }
+
+    private func noteAuthFailure(_ ip: String?) {
+        guard let ip = ip, !ip.isEmpty else { return }
+        rateLimitLock.lock()
+        defer { rateLimitLock.unlock() }
+        var list = authFailuresByIp[ip] ?? []
+        list.append(Date().timeIntervalSince1970)
+        authFailuresByIp[ip] = list
+    }
 
     public init() {}
 
-    /// Synchronously (when on main thread) updates `UIPasteboard.general` with the active paste slot text
-    /// AND the JSON dictionary of all filled slots for the RATT Keyboard Extension.
+    /// Constant-time comparison helper for sync tokens and pairing PINs (IOS-01).
+    private func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let aBytes = Array(a.utf8)
+        let bBytes = Array(b.utf8)
+        guard aBytes.count == bBytes.count, !aBytes.isEmpty else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<aBytes.count {
+            diff |= (aBytes[i] ^ bBytes[i])
+        }
+        return diff == 0
+    }
+
+    /// Generate a single-use 6-digit pairing PIN valid for 5 minutes (IOS-01).
+    public func generatePairingPin() -> String {
+        var rnd: UInt32 = 0
+        _ = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt32>.size, &rnd)
+        let pin = String(format: "%06u", rnd % 1_000_000)
+        activePairingPin = pin
+        activePairingPinExpires = Date().timeIntervalSince1970 + 300.0
+        pairingPinFailures = 0
+        return pin
+    }
+
+    /// Verify and consume the active 6-digit pairing PIN in constant time (5-attempt lockout).
+    public func verifyAndConsumePairingPin(_ candidate: String) -> Bool {
+        guard let expected = activePairingPin,
+              Date().timeIntervalSince1970 <= activePairingPinExpires,
+              pairingPinFailures < 5 else {
+            activePairingPin = nil
+            return false
+        }
+        if constantTimeEquals(candidate.trimmingCharacters(in: .whitespacesAndNewlines), expected) {
+            activePairingPin = nil
+            pairingPinFailures = 0
+            return true
+        }
+        pairingPinFailures += 1
+        return false
+    }
+
+    /// Encrypts the pasteboard carrier with AES-256-GCM and writes with `.localOnly` + 60s TTL
+    /// so no third-party app can decrypt slots and Universal Clipboard never broadcasts them (IOS-01/IOS-03).
     public func syncPasteboardCarrier(activeSlotId: Int? = nil, explicitActiveText: String? = nil) {
         let work = {
             var slotsDict: [String: String] = [:]
@@ -94,20 +209,33 @@ public class AppGroupDataManager {
                 "slots": slotsDict,
                 "ts": Date().timeIntervalSince1970
             ]
-            guard let jsonData = try? JSONSerialization.data(withJSONObject: carrierObj) else {
-                if !activeText.isEmpty {
-                    UIPasteboard.general.string = activeText
+            let pasteOpts: [UIPasteboard.OptionsKey: Any] = [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(60)
+            ]
+            guard var jsonData = try? JSONSerialization.data(withJSONObject: carrierObj) else {
+                return
+            }
+            defer {
+                jsonData.withUnsafeMutableBytes { ptr in
+                    if let base = ptr.baseAddress, ptr.count > 0 {
+                        _ = memset_s(base, ptr.count, 0, ptr.count)
+                    }
                 }
+            }
+            let key = KeychainSlotStore.shared.getOrCreateMasterKey()
+            guard let sealed = try? AES.GCM.seal(jsonData, using: key),
+                  let encryptedCarrier = sealed.combined else {
                 return
             }
 
             var item: [String: Any] = [
-                Self.allSlotsPasteboardType: jsonData
+                Self.allSlotsPasteboardType: encryptedCarrier
             ]
             if !activeText.isEmpty {
                 item["public.utf8-plain-text"] = activeText
             }
-            UIPasteboard.general.setItems([item], options: [:])
+            UIPasteboard.general.setItems([item], options: pasteOpts)
         }
 
         if Thread.isMainThread {
@@ -117,22 +245,30 @@ public class AppGroupDataManager {
         }
     }
 
-    /// Reads all filled slots from the pasteboard carrier (used ONLY by RATT Keyboard Extension).
+    /// Reads and AES-256-GCM decrypts filled slots from the local pasteboard carrier (used ONLY by RATT Keyboard Extension).
     @discardableResult
     public func importSlotsFromPasteboardCarrier() -> [Int: String] {
         var imported: [Int: String] = [:]
         var carrierData: Data? = UIPasteboard.general.data(forPasteboardType: Self.allSlotsPasteboardType)
         if carrierData == nil,
            let items = UIPasteboard.general.items.first,
-           let raw = items[Self.allSlotsPasteboardType] {
-            if let d = raw as? Data {
-                carrierData = d
-            } else if let s = raw as? String {
-                carrierData = s.data(using: .utf8)
+           let raw = items[Self.allSlotsPasteboardType] as? Data {
+            carrierData = raw
+        }
+        let key = KeychainSlotStore.shared.getOrCreateMasterKey()
+        guard let sealedBytes = carrierData,
+              let box = try? AES.GCM.SealedBox(combined: sealedBytes),
+              var decrypted = try? AES.GCM.open(box, using: key) else {
+            return imported
+        }
+        defer {
+            decrypted.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress, ptr.count > 0 {
+                    _ = memset_s(base, ptr.count, 0, ptr.count)
+                }
             }
         }
-        guard let validData = carrierData,
-              let json = try? JSONSerialization.jsonObject(with: validData) as? [String: Any],
+        guard let json = try? JSONSerialization.jsonObject(with: decrypted) as? [String: Any],
               let slots = json["slots"] as? [String: String] else {
             return imported
         }
@@ -373,19 +509,44 @@ public class AppGroupDataManager {
         KeychainSlotStore.shared.exitAndWipeAllSlots()
     }
 
+    /// Persist the 256-bit sync authentication token in iOS Keychain (never plaintext UserDefaults) (IOS-01).
     public func setSyncToken(_ token: String) {
         let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        UserDefaults.standard.set(clean, forKey: syncTokenAccount)
-        UserDefaults(suiteName: "group.com.cybrox.ratt")?.set(clean, forKey: syncTokenAccount)
+        guard clean.count >= 16 else { return }
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: syncTokenAccount,
+            kSecAttrAccessGroup as String: keychainAccessGroup
+        ]
+        SecItemDelete(query as CFDictionary)
+        query[kSecValueData as String] = Data(clean.utf8)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        if SecItemAdd(query as CFDictionary, nil) != errSecSuccess {
+            query.removeValue(forKey: kSecAttrAccessGroup as String)
+            SecItemDelete(query as CFDictionary)
+            SecItemAdd(query as CFDictionary, nil)
+        }
     }
 
     public func getOrCreateSyncToken() -> String {
-        if let saved = UserDefaults.standard.string(forKey: syncTokenAccount), !saved.isEmpty {
-            return saved
-        }
-        if let groupSaved = UserDefaults(suiteName: "group.com.cybrox.ratt")?.string(forKey: syncTokenAccount), !groupSaved.isEmpty {
-            return groupSaved
+        for useGroup in [true, false] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: syncTokenAccount,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            if useGroup {
+                query[kSecAttrAccessGroup as String] = keychainAccessGroup
+            }
+            var item: CFTypeRef?
+            if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+               let data = item as? Data,
+               let existing = String(data: data, encoding: .utf8), !existing.isEmpty {
+                return existing
+            }
         }
         var raw = Data(count: 32)
         _ = raw.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
@@ -394,35 +555,41 @@ public class AppGroupDataManager {
         return token
     }
 
-    /// Process an incoming JSON sync packet from PC or Android.
+    /// Mandatory replay protection (`timestamp` within +/-120s AND non-empty `nonce` required — fail closed) (IOS-01).
+    public func verifyFreshnessAndNonce(json: [String: Any], nonceToken: String? = nil) -> Bool {
+        guard let ts = (json["timestamp"] as? TimeInterval) ?? (json["ts"] as? TimeInterval), ts > 0 else {
+            return false
+        }
+        let nowSec = Date().timeIntervalSince1970
+        let normalizedTs = ts > 10_000_000_000 ? ts / 1000.0 : ts
+        guard abs(nowSec - normalizedTs) <= replayWindowSeconds else {
+            return false
+        }
+        let token = nonceToken ?? (json["nonce"] as? String ?? "")
+        guard !token.isEmpty else {
+            return false
+        }
+        nonceLock.lock()
+        defer { nonceLock.unlock() }
+        seenNonces = seenNonces.filter { nowSec - $0.value <= replayWindowSeconds }
+        if seenNonces[token] != nil {
+            return false
+        }
+        seenNonces[token] = nowSec
+        return true
+    }
+
+    /// Process an incoming authenticated AES-256-GCM JSON sync packet from PC or Android (Zero-Cleartext LAN v2).
     @discardableResult
     public func processIncomingPayload(_ bodyData: Data, peerIp: String? = nil) -> Bool {
-        guard let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] else {
+        guard let json = decryptLanPayload(bodyData) else {
+            return false
+        }
+        let ivToken = json["iv"] as? String
+        guard verifyFreshnessAndNonce(json: json, nonceToken: ivToken) else {
             return false
         }
         let action = (json["action"] as? String ?? "").uppercased()
-        if action == "PAIR" {
-            if let tok = json["sync_token"] as? String, !tok.isEmpty {
-                setSyncToken(tok)
-            }
-            if let pcIp = json["pc_ip"] as? String, !pcIp.isEmpty {
-                UserDefaults.standard.set(pcIp, forKey: "paired_pc_ip")
-            } else if let remoteIp = peerIp, !remoteIp.isEmpty, remoteIp != "127.0.0.1" {
-                UserDefaults.standard.set(remoteIp, forKey: "paired_android_ip")
-            }
-            if let andIp = json["android_ip"] as? String, !andIp.isEmpty {
-                UserDefaults.standard.set(andIp, forKey: "paired_android_ip")
-            }
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .slotUpdated, object: nil)
-            }
-            return true
-        }
-
-        if action == "SYNC_FROM_ANDROID", let remoteIp = peerIp, !remoteIp.isEmpty, remoteIp != "127.0.0.1" {
-            UserDefaults.standard.set(remoteIp, forKey: "paired_android_ip")
-        }
-
         let slotId = (json["slot_id"] as? Int) ?? (json["slot"] as? Int) ?? 1
 
         switch action {
@@ -562,13 +729,17 @@ public class AppGroupDataManager {
         initialBody: Data
     ) {
         let maxFileBytes = 100 * 1024 * 1024
+        // IOS-01: Require constant-time X-RATT-Token auth before accepting 100 MB file upload
+        let supplied = (headers["x-ratt-token"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard self.constantTimeEquals(supplied, self.getOrCreateSyncToken()) else {
+            let unauth = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 43\r\n\r\n{\"status\":\"error\",\"error\":\"Unauthorized\"}"
+            conn.send(content: Data(unauth.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
         guard contentLength > 0 && contentLength <= maxFileBytes else {
             let errResp = "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 31\r\n\r\n{\"status\":\"error\",\"error\":\"cap\"}"
             conn.send(content: Data(errResp.utf8), completion: .contentProcessed { _ in conn.cancel() })
             return
-        }
-        if let tok = headers["x-ratt-token"], !tok.isEmpty {
-            self.setSyncToken(tok)
         }
         let slotId = max(1, min(10, Int(headers["x-slot-id"] ?? "1") ?? 1))
         let rawName = (headers["x-file-name"] ?? "synced_file.bin").removingPercentEncoding ?? "synced_file.bin"
@@ -617,8 +788,12 @@ public class AppGroupDataManager {
                 byteSize: written
             )
             DispatchQueue.main.async {
-                if kind == "image", let imgData = try? Data(contentsOf: destURL), let img = UIImage(data: imgData) {
-                    UIPasteboard.general.image = img
+                if kind == "image", let imgData = try? Data(contentsOf: destURL), UIImage(data: imgData) != nil {
+                    let pasteOpts: [UIPasteboard.OptionsKey: Any] = [
+                        .localOnly: true,
+                        .expirationDate: Date().addingTimeInterval(60)
+                    ]
+                    UIPasteboard.general.setItems([["public.png": imgData]], options: pasteOpts)
                 }
                 NotificationCenter.default.post(name: .slotUpdated, object: nil)
             }
@@ -666,13 +841,21 @@ public class AppGroupDataManager {
         suppliedToken: String
     ) {
         let peerIp = extractPeerIp(from: conn)
-        if !suppliedToken.isEmpty {
-            self.setSyncToken(suppliedToken)
-        }
 
+        // 1. Authenticated 6-Digit PIN Pairing Handshake (/pair) (IOS-01)
         if headerBlock.contains("/pair") {
-            if !bodyData.isEmpty {
-                _ = self.processIncomingPayload(bodyData, peerIp: peerIp)
+            let pairJson = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+            let pin = (pairJson["pin"] as? String) ?? ""
+            guard self.verifyAndConsumePairingPin(pin) else {
+                let unauth = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 43\r\n\r\n{\"status\":\"error\",\"error\":\"Unauthorized\"}"
+                conn.send(content: Data(unauth.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
+            if let incomingTok = pairJson["sync_token"] as? String, incomingTok.count >= 16 {
+                self.setSyncToken(incomingTok)
+            }
+            if let pcIp = pairJson["pc_ip"] as? String, !pcIp.isEmpty {
+                UserDefaults.standard.set(pcIp, forKey: "paired_pc_ip")
             } else if let remoteIp = peerIp, !remoteIp.isEmpty, remoteIp != "127.0.0.1" {
                 UserDefaults.standard.set(remoteIp, forKey: "paired_android_ip")
             }
@@ -695,13 +878,26 @@ public class AppGroupDataManager {
             }
         }
 
+        // 2. IOS-01: Enforce rate limit + constant-time X-RATT-Token auth on EVERY sync endpoint
+        if self.isRateLimited(peerIp) {
+            let rl = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 43\r\n\r\n{\"status\":\"error\",\"error\":\"Rate limited\"}"
+            conn.send(content: Data(rl.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+        guard self.constantTimeEquals(suppliedToken, self.getOrCreateSyncToken()) else {
+            self.noteAuthFailure(peerIp)
+            let unauth = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 43\r\n\r\n{\"status\":\"error\",\"error\":\"Unauthorized\"}"
+            conn.send(content: Data(unauth.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+
         if headerBlock.contains("get_all_slots") {
             var slotsDict: [String: String] = [:]
             for idx in 1...10 {
                 slotsDict["\(idx)"] = self.loadSlot(id: idx)?.content ?? ""
             }
             let respObj: [String: Any] = ["status": "ok", "slots": slotsDict]
-            if let respData = try? JSONSerialization.data(withJSONObject: respObj) {
+            if let respData = self.encryptLanPayload(respObj) {
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: \(respData.count)\r\n\r\n"
                 var out = Data(header.utf8)
                 out.append(respData)
@@ -711,7 +907,12 @@ public class AppGroupDataManager {
         }
 
         if !bodyData.isEmpty {
-            _ = self.processIncomingPayload(bodyData, peerIp: peerIp)
+            let ok = self.processIncomingPayload(bodyData, peerIp: peerIp)
+            if !ok {
+                let rej = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 46\r\n\r\n{\"status\":\"error\",\"error\":\"Replay/Invalid\"}"
+                conn.send(content: Data(rej.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
         }
         let okResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 16\r\n\r\n{\"status\": \"ok\"}"
         conn.send(content: Data(okResp.utf8), completion: .contentProcessed { _ in conn.cancel() })

@@ -477,6 +477,9 @@ class RattKeyboardViewController: UIInputViewController {
         if self.textDocumentProxy.isSecureTextEntry == true {
             return
         }
+        if slot.kind == "files", let fname = slot.fileName, !RattSecurityGuard.isSafeFileName(fname) {
+            return
+        }
         let (isSafe, clean) = RattSecurityGuard.sanitizeText(slot.content)
         if isSafe {
             self.textDocumentProxy.insertText(clean)

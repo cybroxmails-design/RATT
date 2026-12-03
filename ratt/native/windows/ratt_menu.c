@@ -225,10 +225,11 @@ static int add_entry(Ext *e, HMENU parent, UINT *nextId, UINT idFirst, int kind 
 
 static HRESULT build_menu(Ext *e, HMENU hmenu, UINT index, UINT idFirst, UINT idLast)
 {
-    wchar_t path[MAX_PATH * 2];
-    DWORD len = GetEnvironmentVariableW(L"APPDATA", path, MAX_PATH);
+    wchar_t base[MAX_PATH], path[MAX_PATH * 2];
+    DWORD len = GetEnvironmentVariableW(L"APPDATA", base, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) return 0;
-    wcscat(path, L"\\RATT\\menu_state.txt");
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\RATT\\menu_state.txt", base);
+    path[MAX_PATH * 2 - 1] = 0;
     DWORD size = 0;
     char *txt = read_file(path, &size);
     if (!txt) return 0;
@@ -428,10 +429,11 @@ static BOOL send_to_helper(const wchar_t *args)
 
 static void write_shell_context(Ext *e)
 {
-    wchar_t path[MAX_PATH * 2];
-    DWORD len = GetEnvironmentVariableW(L"APPDATA", path, MAX_PATH);
+    wchar_t base[MAX_PATH], path[MAX_PATH * 2];
+    DWORD len = GetEnvironmentVariableW(L"APPDATA", base, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) return;
-    wcscat(path, L"\\RATT\\shell_context.txt");
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\RATT\\shell_context.txt", base);
+    path[MAX_PATH * 2 - 1] = 0;
     FILE *fp = _wfopen(path, L"wb");
     if (!fp) return;
     if (e->folder_path[0]) {

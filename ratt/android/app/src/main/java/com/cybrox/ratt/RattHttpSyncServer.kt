@@ -76,16 +76,54 @@ object RattHttpSyncServer {
     private fun isTrustedPrivateLanIp(ip: String?): Boolean {
         if (ip.isNullOrEmpty()) return false
         if (ip == "127.0.0.1" || ip == "::1") return true
-        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("169.254.")) return true
+        if (ip.startsWith("192.168.") || ip.startsWith("10.")) return true
         if (ip.startsWith("172.")) {
             val secondOctet = ip.split(".").getOrNull(1)?.toIntOrNull() ?: return false
             return secondOctet in 16..31
         }
-        if (ip.startsWith("100.")) {
-            val secondOctet = ip.split(".").getOrNull(1)?.toIntOrNull() ?: return false
-            return secondOctet in 64..127
-        }
         return false
+    }
+
+    private val authFailures = java.util.concurrent.ConcurrentHashMap<String, MutableList<Long>>()
+    private const val RATE_LIMIT_MAX = 10
+    private const val RATE_LIMIT_WINDOW_MS = 300_000L
+
+    private fun isRateLimited(peerIp: String?): Boolean {
+        if (peerIp.isNullOrEmpty()) return false
+        val now = System.currentTimeMillis()
+        val list = authFailures.getOrPut(peerIp) { java.util.Collections.synchronizedList(mutableListOf()) }
+        synchronized(list) {
+            list.removeAll { now - it > RATE_LIMIT_WINDOW_MS }
+            return list.size >= RATE_LIMIT_MAX
+        }
+    }
+
+    private fun noteAuthFailure(peerIp: String?) {
+        if (peerIp.isNullOrEmpty()) return
+        val list = authFailures.getOrPut(peerIp) { java.util.Collections.synchronizedList(mutableListOf()) }
+        synchronized(list) { list.add(System.currentTimeMillis()) }
+    }
+
+    private fun isAuthorizedRequest(
+        headers: Map<String, String>,
+        peerIp: String?,
+        appContext: Context
+    ): Boolean {
+        val supplied = (headers["x-ratt-token"] ?: "").trim()
+        val expected = SlotRepository.getOrCreateSyncToken(appContext)
+        if (supplied.isEmpty() || expected.isEmpty()) return false
+        val tokenOk = java.security.MessageDigest.isEqual(
+            supplied.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8)
+        )
+        if (!tokenOk) return false
+        val prefs = appContext.getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
+        val pairedPcIp = prefs.getString("paired_pc_ip", "") ?: ""
+        val pairedIosIp = prefs.getString("last_ios_ip", "") ?: ""
+        return peerIp == "127.0.0.1" ||
+            peerIp == "::1" ||
+            (pairedPcIp.isNotEmpty() && peerIp == pairedPcIp) ||
+            (pairedIosIp.isNotEmpty() && peerIp == pairedIosIp)
     }
 
     private fun writeHttpResponse(out: java.io.OutputStream, status: String, jsonBody: String) {
@@ -286,12 +324,18 @@ object RattHttpSyncServer {
                 }
 
                 val suppliedToken = (headers["x-ratt-token"] ?: "").trim()
-                if (suppliedToken.length >= 16) {
-                    SlotRepository.setSyncToken(appContext, suppliedToken)
-                }
 
                 // 0. Lossless Raw Binary File / Audio / Video / Document / Diagram Stream (`POST /sync_file`)
                 if (httpMethod == "POST" && requestPath.startsWith("/sync_file")) {
+                    if (!isAuthorizedRequest(headers, peerIp, appContext)) {
+                        writeHttpResponse(
+                            client.getOutputStream(),
+                            "401 Unauthorized",
+                            "{\"status\": \"error\", \"error\": \"Authentication required\"}"
+                        )
+                        client.close()
+                        return@thread
+                    }
                     client.soTimeout = 60000
                     handleStreamingFileUpload(client, input, headers, appContext)
                     client.close()
@@ -299,24 +343,43 @@ object RattHttpSyncServer {
                 }
 
                 val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                    writeHttpResponse(
+                        client.getOutputStream(),
+                        "413 Payload Too Large",
+                        "{\"status\": \"error\", \"error\": \"Payload exceeds maximum allowed size\"}"
+                    )
+                    client.close()
+                    return@thread
+                }
                 val bodyBytes = if (contentLength > 0) readExactBytes(input, contentLength) else ByteArray(0)
                 val body = String(bodyBytes, Charsets.UTF_8)
 
-                // 1. Pairing Handshake (/pair) from iPhone (iOS) or Windows/macOS PC
-                if (requestPath.startsWith("/pair")) {
+                // 1. Authenticated 6-Digit PIN Pairing Handshake (/pair) from iPhone (iOS) or PC
+                if (httpMethod == "POST" && requestPath.startsWith("/pair")) {
                     try {
                         val pairJson = if (body.isNotEmpty()) JSONObject(body) else JSONObject()
+                        val pin = pairJson.optString("pin", "")
                         val incomingToken = pairJson.optString("sync_token", suppliedToken)
                         val isIos = pairJson.optString("device", "").equals("iOS", ignoreCase = true)
+                        if (!SlotRepository.verifyAndConsumePairingPin(pin)) {
+                            writeHttpResponse(
+                                client.getOutputStream(),
+                                "401 Unauthorized",
+                                "{\"status\": \"error\", \"error\": \"Invalid or expired pairing PIN\"}"
+                            )
+                            client.close()
+                            return@thread
+                        }
                         if (incomingToken.length >= 16) {
                             SlotRepository.setSyncToken(appContext, incomingToken)
                         }
                         if (!peerIp.isNullOrEmpty() && peerIp != "127.0.0.1") {
                             val prefs = appContext.getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
                             if (isIos) {
-                                prefs.edit().putString("last_ios_ip", peerIp).apply()
+                                prefs.edit().putString("last_ios_ip", peerIp).commit()
                             } else {
-                                prefs.edit().putString("paired_pc_ip", peerIp).putString("last_ios_ip", peerIp).apply()
+                                prefs.edit().putString("paired_pc_ip", peerIp).commit()
                             }
                             MainActivity.activeInstance?.updatePcIpLabel(peerIp)
                         }
@@ -327,38 +390,59 @@ object RattHttpSyncServer {
                         client.close()
                         return@thread
                     } catch (_: Exception) {
-                        writeHttpResponse(client.getOutputStream(), "200 OK", "{\"status\":\"ok\"}")
+                        writeHttpResponse(client.getOutputStream(), "400 Bad Request", "{\"status\":\"error\"}")
+                        client.close()
                         return@thread
                     }
                 }
 
-                // 2. GET /get_all_slots
+                // AND-01: Enforce rate limiting + constant-time X-RATT-Token & paired peer IP on ALL sync endpoints
+                if (isRateLimited(peerIp)) {
+                    writeHttpResponse(
+                        client.getOutputStream(),
+                        "429 Too Many Requests",
+                        "{\"status\": \"error\", \"error\": \"Too many failed authentication attempts\"}"
+                    )
+                    client.close()
+                    return@thread
+                }
+                if (!isAuthorizedRequest(headers, peerIp, appContext)) {
+                    noteAuthFailure(peerIp)
+                    writeHttpResponse(
+                        client.getOutputStream(),
+                        "401 Unauthorized",
+                        "{\"status\": \"error\", \"error\": \"Authentication required\"}"
+                    )
+                    client.close()
+                    return@thread
+                }
+
+                val lanKey = SlotRepository.deriveLanTransitKey(appContext)
+
+                // 2. GET /get_all_slots (Zero-Cleartext AES-256-GCM encrypted response)
                 if (httpMethod == "GET" && requestPath.contains("get_all_slots")) {
-                    if (!peerIp.isNullOrEmpty() && peerIp != "127.0.0.1") {
-                        appContext.getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
-                            .edit()
-                            .putString("last_ios_ip", peerIp)
-                            .apply()
-                    }
-                    val resp = buildAllSlotsJson()
+                    val resp = SlotRepository.encryptTransitFrame(buildAllSlotsJson(), lanKey)
                     writeHttpResponse(client.getOutputStream(), "200 OK", resp.toString())
                     client.close()
                     return@thread
                 }
 
-                // 3. POST /sync_slot, /sync_from_phone, /clear_slot, /clear_all
+                // 3. POST /sync_slot, /sync_from_phone, /clear_slot, /clear_all (Mandatory AES-256-GCM)
                 if (httpMethod == "POST" && body.isNotEmpty()) {
                     try {
-                        val json = SlotRepository.processIncomingWireLine(body) ?: JSONObject(body)
+                        // AND-01: Mandatory AES-256-GCM + replay protection — reject plaintext frames!
+                        val json = SlotRepository.processIncomingWireLine(body, sessionKey = lanKey)
+                        if (json == null) {
+                            writeHttpResponse(
+                                client.getOutputStream(),
+                                "403 Forbidden",
+                                "{\"status\": \"error\", \"error\": \"Replay or integrity verification failed\"}"
+                            )
+                            client.close()
+                            return@thread
+                        }
                         val action = json.optString("action").uppercase()
                         val slotId = json.optInt("slot_id", json.optInt("slot", 1))
-
-                        if (!peerIp.isNullOrEmpty() && peerIp != "127.0.0.1") {
-                            val prefs = appContext.getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
-                            if (action == "SYNC_FROM_IOS") {
-                                prefs.edit().putString("last_ios_ip", peerIp).apply()
-                            }
-                        }
 
                         if (action == "CLEAR_SLOT" || requestPath.contains("clear_slot")) {
                             if (slotId in 1..10) {
@@ -385,7 +469,8 @@ object RattHttpSyncServer {
                         client.close()
                         return@thread
                     } catch (_: Exception) {
-                        writeHttpResponse(client.getOutputStream(), "200 OK", "{\"status\": \"ok\"}")
+                        writeHttpResponse(client.getOutputStream(), "400 Bad Request", "{\"status\": \"error\"}")
+                        client.close()
                         return@thread
                     }
                 }

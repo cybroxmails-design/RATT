@@ -86,10 +86,13 @@ def install(name):
     stem, ext = os.path.splitext(name)
     folder = os.path.join(data_dir(), "native")
     os.makedirs(folder, exist_ok=True)
-    target = os.path.join(folder, f"{stem}_{hashlib.sha1(data).hexdigest()[:8]}{ext}")
+    target = os.path.join(folder, f"{stem}_{expected_sha256[:12]}{ext}")
     try:
         if not os.path.exists(target) or _file_sha256(target) != expected_sha256:
             shutil.copyfile(source, target)
+        # Re-verify SHA-256 digest before ever loading the copied DLL
+        if _file_sha256(target) != expected_sha256:
+            raise OSError("Native binary integrity verification failed")
         for other in os.listdir(folder):               # remove older versions (best effort)
             path = os.path.join(folder, other)
             if other.startswith(stem + "_") and other.endswith(ext) and path != target:

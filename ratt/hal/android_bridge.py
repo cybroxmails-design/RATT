@@ -585,12 +585,12 @@ class AndroidBridgePlatform(BasePlatform):
         if target_ip and target_ip not in ("127.0.0.1", "localhost"):
             def _http_clear():
                 try:
-                    payload = json.dumps({
+                    payload = json.dumps(encrypt_lan_payload({
                         "action": "CLEAR_SLOT",
                         "slot_id": slot_num,
                         "timestamp": time.time(),
                         "nonce": secrets.token_hex(12),
-                    }).encode("utf-8")
+                    }, get_pc_sync_token())).encode("utf-8")
                     req = urllib.request.Request(
                         f"http://{target_ip}:49210/clear_slot",
                         data=payload,
@@ -632,11 +632,11 @@ class AndroidBridgePlatform(BasePlatform):
         if target_ip and target_ip not in ("127.0.0.1", "localhost"):
             def _http_clear_all():
                 try:
-                    payload = json.dumps({
+                    payload = json.dumps(encrypt_lan_payload({
                         "action": "CLEAR_ALL",
                         "timestamp": time.time(),
                         "nonce": secrets.token_hex(12),
-                    }).encode("utf-8")
+                    }, get_pc_sync_token())).encode("utf-8")
                     req = urllib.request.Request(
                         f"http://{target_ip}:49210/clear_all",
                         data=payload,
@@ -922,8 +922,96 @@ def _is_safe_inbound_filename(fname: str) -> bool:
     return True
 
 
+_LAN_TRANSIT_SALT = b"RATT-LAN-TRANSIT-V2"
+_LAN_TRANSIT_INFO = b"aes-256-gcm"
+_LAN_TRANSIT_AAD = b"RATT-LAN-V2"
+_LAN_REPLAY_WINDOW = 120.0
+_LAN_SEEN_NONCES: Dict[str, float] = {}
+_LAN_AUTH_FAILURES: Dict[str, List[float]] = {}
+_LAN_RATE_LIMIT_MAX = 10
+_LAN_RATE_LIMIT_WINDOW = 300.0
+
+
+def derive_lan_transit_key(sync_token: Optional[str] = None) -> bytes:
+    """Derive 256-bit AES-GCM LAN transit key via HKDF-SHA256 from the shared sync token."""
+    tok = (sync_token or get_pc_sync_token()).encode("utf-8")
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_LAN_TRANSIT_SALT,
+        info=_LAN_TRANSIT_INFO,
+    ).derive(tok)
+
+
+def encrypt_lan_payload(payload: dict, sync_token: Optional[str] = None) -> dict:
+    """Encrypt a LAN sync JSON payload using AES-256-GCM + AAD + fresh timestamp/nonce."""
+    body = dict(payload)
+    body.setdefault("timestamp", time.time())
+    body.setdefault("nonce", secrets.token_hex(12))
+    key = derive_lan_transit_key(sync_token)
+    iv = secrets.token_bytes(12)
+    raw = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    ct_and_tag = AESGCM(key).encrypt(iv, raw, _LAN_TRANSIT_AAD)
+    ct, tag = ct_and_tag[:-16], ct_and_tag[-16:]
+    return {
+        "alg": "AES-256-GCM",
+        "v": 2,
+        "iv": base64.b64encode(iv).decode("ascii"),
+        "ct": base64.b64encode(ct).decode("ascii"),
+        "tag": base64.b64encode(tag).decode("ascii"),
+    }
+
+
+def decrypt_lan_payload(envelope: dict, sync_token: Optional[str] = None) -> Optional[dict]:
+    """Authenticate, decrypt, and replay-check an AES-256-GCM LAN envelope. Returns None on any failure."""
+    if not isinstance(envelope, dict) or envelope.get("alg") != "AES-256-GCM":
+        return None
+    try:
+        iv = base64.b64decode(str(envelope["iv"]).encode("ascii"))
+        ct = base64.b64decode(str(envelope["ct"]).encode("ascii"))
+        tag = base64.b64decode(str(envelope["tag"]).encode("ascii"))
+        if len(iv) != 12 or len(tag) != 16:
+            return None
+        key = derive_lan_transit_key(sync_token)
+        plain = AESGCM(key).decrypt(iv, ct + tag, _LAN_TRANSIT_AAD)
+        data = json.loads(plain.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        now = time.time()
+        ts = data.get("timestamp") or data.get("ts")
+        if not isinstance(ts, (int, float)):
+            return None
+        ts_sec = ts / 1000.0 if ts > 10_000_000_000 else float(ts)
+        if abs(now - ts_sec) > _LAN_REPLAY_WINDOW:
+            return None
+        nonce = str(data.get("nonce") or envelope.get("iv") or "")
+        if not nonce:
+            return None
+        # Evict expired nonces only
+        for k in [k for k, t in _LAN_SEEN_NONCES.items() if now - t > _LAN_REPLAY_WINDOW]:
+            _LAN_SEEN_NONCES.pop(k, None)
+        if nonce in _LAN_SEEN_NONCES:
+            return None
+        _LAN_SEEN_NONCES[nonce] = now
+        return data
+    except Exception:
+        return None
+
+
+def _is_rate_limited(peer_ip: str) -> bool:
+    now = time.time()
+    recent = [t for t in _LAN_AUTH_FAILURES.get(peer_ip, []) if now - t < _LAN_RATE_LIMIT_WINDOW]
+    _LAN_AUTH_FAILURES[peer_ip] = recent
+    return len(recent) >= _LAN_RATE_LIMIT_MAX
+
+
+def _note_auth_failure(peer_ip: str) -> None:
+    if peer_ip:
+        _LAN_AUTH_FAILURES.setdefault(peer_ip, []).append(time.time())
+
+
 def _verify_sync_request_auth(headers: dict, payload: dict, peer_ip: str) -> bool:
-    """Enforce mutual auth token & peer IP allowlist on inbound PC sync (WIN-01)."""
+    """Enforce strict constant-time mutual auth token & paired IP allowlist (WIN-01)."""
     import hmac as _hmac
     supplied = (
         headers.get("x-ratt-token")
@@ -933,25 +1021,13 @@ def _verify_sync_request_auth(headers: dict, payload: dict, peer_ip: str) -> boo
     if not supplied or not isinstance(supplied, str):
         return False
     expected = get_pc_sync_token()
+    if not _hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+        return False
     paired_ip = get_paired_android_ip()
-    if _hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
-        if peer_ip and peer_ip not in ("127.0.0.1", "::1", "localhost") and (not paired_ip or paired_ip == "127.0.0.1"):
-            set_paired_android_ip(peer_ip)
-        return True
-    # If the phone was already paired by IP (or is an iOS peer on the same private LAN pairing for the first time),
-    # adopt its sync token so subsequent requests match in constant time
-    if peer_ip and (
-        peer_ip == paired_ip
-        or (not paired_ip or paired_ip == "127.0.0.1") and (
-            peer_ip.startswith("192.168.") or peer_ip.startswith("10.") or peer_ip.startswith("172.")
-        )
-    ):
-        if len(supplied.strip()) >= 16:
-            set_pc_sync_token(supplied.strip())
-            if peer_ip not in ("127.0.0.1", "::1", "localhost"):
-                set_paired_android_ip(peer_ip)
-            return True
-    return False
+    allowed_ips = {"127.0.0.1", "::1"}
+    if paired_ip and paired_ip not in ("127.0.0.1", "localhost"):
+        allowed_ips.add(paired_ip)
+    return peer_ip in allowed_ips
 
 
 def _send_sync_http(client, status: str, obj: dict):
@@ -966,9 +1042,12 @@ def _send_sync_http(client, status: str, obj: dict):
 
 
 def _handle_pc_sync_client(client, addr, clipboard_manager):
-    """Handle one inbound Android/iOS->PC sync connection (JSON or lossless binary /sync_file)."""
+    """Handle one inbound Android/iOS->PC sync connection (AES-256-GCM E2EE JSON or lossless binary /sync_file)."""
     try:
         peer_ip = addr[0] if addr else ""
+        if _is_rate_limited(peer_ip):
+            _send_sync_http(client, "429 Too Many Requests", {"status": "error", "error": "Too many failed authentication attempts"})
+            return
         client.settimeout(15.0)
         raw = b""
         headers_map = {}
@@ -1194,7 +1273,11 @@ def _handle_pc_sync_client(client, addr, clipboard_manager):
                     slots_out[str(s_num)] = ""
                 else:
                     slots_out[str(s_num)] = s_obj.content or s_obj.preview or ""
-            _send_sync_http(client, "200 OK", {"status": "ok", "slots": slots_out, "file_slots": file_slots_out})
+            _send_sync_http(
+                client,
+                "200 OK",
+                encrypt_lan_payload({"status": "ok", "slots": slots_out, "file_slots": file_slots_out}, get_pc_sync_token()),
+            )
             return
 
         if body:
@@ -1205,11 +1288,11 @@ def _handle_pc_sync_client(client, addr, clipboard_manager):
             except Exception:
                 payload = {}
 
-            # Authenticated pairing handshake (/pair) from Android or iPhone (iOS)
+            # Authenticated 6-digit PIN pairing handshake (/pair) — mandatory for ALL peers (Android & iOS)
             if request_path.startswith("/pair") or (payload.get("action") or "").upper() == "PAIR":
                 candidate_pin = str(payload.get("pin") or "")
-                is_ios_pair = (str(payload.get("device") or "").upper() == "IOS")
-                if not is_ios_pair and not verify_and_consume_pairing_pin(candidate_pin):
+                if not verify_and_consume_pairing_pin(candidate_pin):
+                    _note_auth_failure(peer_ip)
                     _send_sync_http(client, "401 Unauthorized", {"status": "error", "error": "Invalid or expired pairing PIN"})
                     return
                 if peer_ip and peer_ip not in ("127.0.0.1", "::1", "localhost"):
@@ -1224,10 +1307,21 @@ def _handle_pc_sync_client(client, addr, clipboard_manager):
                 })
                 return
 
-            # WIN-01: Enforce authentication token + allowed peer IP
+            # WIN-01: Enforce constant-time authentication token + paired IP allowlist
             if not _verify_sync_request_auth(headers_map, payload, peer_ip):
+                _note_auth_failure(peer_ip)
                 _send_sync_http(client, "401 Unauthorized", {"status": "error", "error": "Authentication required"})
                 return
+
+            # ZERO-CLEARTEXT LAN E2EE: Mandate AES-256-GCM encrypted envelope with replay protection
+            if payload.get("alg") != "AES-256-GCM":
+                _send_sync_http(client, "403 Forbidden", {"status": "error", "error": "AES-256-GCM encrypted envelope required"})
+                return
+            decrypted_payload = decrypt_lan_payload(payload, get_pc_sync_token())
+            if decrypted_payload is None:
+                _send_sync_http(client, "403 Forbidden", {"status": "error", "error": "Decryption or replay verification failed"})
+                return
+            payload = decrypted_payload
 
             action = (payload.get("action") or "").upper()
             content = payload.get("content", "")

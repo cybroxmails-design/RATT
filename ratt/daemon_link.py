@@ -133,49 +133,59 @@ def send_keys_directly(combo):
 # ---- the link ---------------------------------------------------------------------
 
 class FallbackHotkeyEngine:
-    """Seamless pure-Python chord hotkey engine used when rundll32/ratt_daemon.dll is restricted."""
+    """Zero-keylogger pure-Python Win32 RegisterHotKey fallback engine (no WH_KEYBOARD_LL)."""
 
     def __init__(self, app):
         self.app = app
         self._running = False
-        self._chord_action = None
-        self._chord_timer = None
-        self._digit_timer = None
-        self._digits = ""
+        self._thread = None
+        self._thread_id = None
         self._lock = threading.RLock()
         self._ignore_until = 0.0
 
     def start(self):
-        if self._running:
+        if self._running or not _IS_WIN:
             return
         self._running = True
+        self._thread = threading.Thread(target=self._run_loop, daemon=True, name="RattRegisterHotKeyFallback")
+        self._thread.start()
+        native.log("daemon", "Win32 RegisterHotKey fallback engine active (zero WH_KEYBOARD_LL)")
+
+    def _run_loop(self):
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._thread_id = kernel32.GetCurrentThreadId()
+        MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x4000
+        WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
+        ID_POPUP, ID_TOGGLE = 9001, 9002
+        user32.RegisterHotKey(None, ID_POPUP, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("R"))
+        user32.RegisterHotKey(None, ID_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("P"))
+        msg = wintypes.MSG()
         try:
-            import keyboard
-            keyboard.on_press(self._on_key_press, suppress=False)
-            try:
-                keyboard.add_hotkey("ctrl+shift+r", lambda: self.app.queue_action("popup", []), suppress=True)
-            except Exception:
-                pass
-            try:
-                keyboard.add_hotkey("ctrl+alt+p", lambda: self.app.queue_action("toggle-enabled", []), suppress=True)
-            except Exception:
-                pass
-            native.log("daemon", "Python fallback hotkey engine active")
-        except Exception as e:
-            native.log("daemon", f"Python fallback hotkey failed: {e}")
+            while self._running and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_QUIT:
+                    break
+                if msg.message == WM_HOTKEY and time.time() >= self._ignore_until:
+                    if msg.wParam == ID_POPUP:
+                        self.app.queue_action("popup", [])
+                    elif msg.wParam == ID_TOGGLE:
+                        self.app.queue_action("toggle-enabled", [])
+        except Exception:
+            pass
+        finally:
+            user32.UnregisterHotKey(None, ID_POPUP)
+            user32.UnregisterHotKey(None, ID_TOGGLE)
 
     def stop(self):
         self._running = False
-        self._cancel_chord()
-        try:
-            import keyboard
-            keyboard.unhook_all()
-        except Exception:
-            pass
+        if _IS_WIN and self._thread_id:
+            try:
+                ctypes.WinDLL("user32", use_last_error=True).PostThreadMessageW(self._thread_id, 0x0012, 0, 0)
+            except Exception:
+                pass
 
     def ignore_for(self, seconds: float):
         self._ignore_until = time.time() + seconds
-        self._cancel_chord()
 
     def _on_key_press(self, event):
         if not self._running or time.time() < self._ignore_until or not config.enabled:

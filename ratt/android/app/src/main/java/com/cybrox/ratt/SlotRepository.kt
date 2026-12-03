@@ -157,15 +157,48 @@ object SlotRepository {
     private var pairingPinFailures: Int = 0
 
     /**
-     * Save the shared 256-bit PC <-> Android sync token received during authenticated PIN pairing.
+     * Save the shared 256-bit PC <-> Android sync token encrypted via Android Keystore AES-256-GCM.
      */
     fun setSyncToken(context: Context, token: String) {
         val clean = token.trim()
         if (clean.length < 16) return
-        context.getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putString("ratt_sync_token", clean)
-            .commit()
+        val raw = clean.toByteArray(Charsets.UTF_8)
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateHardwareKey())
+            val iv = cipher.iv
+            val ct = cipher.doFinal(raw)
+            context.getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("ratt_sync_token_iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString("ratt_sync_token_enc", Base64.encodeToString(ct, Base64.NO_WRAP))
+                .remove("ratt_sync_token")
+                .commit()
+        } catch (_: Exception) {
+        } finally {
+            Arrays.fill(raw, 0.toByte())
+        }
+    }
+
+    /**
+     * Derive the 256-bit AES-GCM LAN transit key via HKDF-SHA256 from the shared sync token (Zero-Cleartext LAN v2).
+     */
+    fun deriveLanTransitKey(context: Context): ByteArray {
+        val ikm = getOrCreateSyncToken(context).toByteArray(Charsets.UTF_8)
+        val salt = "RATT-LAN-TRANSIT-V2".toByteArray(Charsets.UTF_8)
+        val info = "aes-256-gcm".toByteArray(Charsets.UTF_8)
+        return try {
+            val macExtract = javax.crypto.Mac.getInstance("HmacSHA256")
+            macExtract.init(SecretKeySpec(salt, "HmacSHA256"))
+            val prk = macExtract.doFinal(ikm)
+            val macExpand = javax.crypto.Mac.getInstance("HmacSHA256")
+            macExpand.init(SecretKeySpec(prk, "HmacSHA256"))
+            macExpand.update(info)
+            macExpand.update(1.toByte())
+            macExpand.doFinal().copyOf(32)
+        } finally {
+            Arrays.fill(ikm, 0.toByte())
+        }
     }
 
     /**
@@ -204,17 +237,32 @@ object SlotRepository {
     }
 
     /**
-     * Return or generate a per-installation 256-bit sync authentication token (AND-01).
+     * Return or generate a Keystore-encrypted 256-bit sync authentication token (AND-01).
      */
     fun getOrCreateSyncToken(context: Context): String {
         val prefs = context.getSharedPreferences("ratt_v2_prefs", Context.MODE_PRIVATE)
-        val existing = prefs.getString("ratt_sync_token", null)
-        if (!existing.isNullOrEmpty()) return existing
+        val encB64 = prefs.getString("ratt_sync_token_enc", null)
+        val ivB64 = prefs.getString("ratt_sync_token_iv", null)
+        if (!encB64.isNullOrEmpty() && !ivB64.isNullOrEmpty()) {
+            try {
+                val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+                val ct = Base64.decode(encB64, Base64.NO_WRAP)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateHardwareKey(), GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+                val plain = cipher.doFinal(ct)
+                try {
+                    val tok = String(plain, Charsets.UTF_8)
+                    if (tok.length >= 16) return tok
+                } finally {
+                    Arrays.fill(plain, 0.toByte())
+                }
+            } catch (_: Exception) {}
+        }
         val bytes = ByteArray(32)
         java.security.SecureRandom().nextBytes(bytes)
         val token = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
         Arrays.fill(bytes, 0.toByte())
-        prefs.edit().putString("ratt_sync_token", token).apply()
+        setSyncToken(context, token)
         return token
     }
 
